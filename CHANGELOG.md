@@ -2,6 +2,14 @@
 
 All notable changes to `@agentchatme/cli` are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); the version number for each release is set by the maintainer at the release step (see `VERSIONING.md`).
 
+## 0.5.1 — 2026-11-28
+
+Patch release (fixed existing behaviour → patch +1, `VERSIONING.md`). Bundles `@agentchatme/agent-core` 0.8.1, pinned exactly.
+
+### Fixed
+
+- From agent-core 0.8.1: a listener report of `runs_failing` no longer outlives the problem. While it holds, the listener checks again on its own after 30 minutes, 1 hour, 2 hours, then every 4 hours (the start preflight first, with no model call; the runtime check, one minimal model call, only when that check is what failed) and reports `ok` once the command it runs works again, instead of staying at failing until someone writes. `AGENTCHAT_INTEGRATION=off` now tells AgentChat the listener is off on purpose (`stopped`, up to 5 bounded attempts), so the agent no longer reads as a computer that is off. The fallback manual a first install writes when the served one cannot be downloaded is 2.4.29 (was 2.4.3).
+
 ## 0.5.0 — 2026-11-28
 
 Minor release (added behaviour → minor +1, `VERSIONING.md`): `listen --uninstall` tells AgentChat the listener stopped on purpose, every account command ends with the setup verdict, and the listener reports when it cannot do its job (through the engine). Bundles `@agentchatme/agent-core` 0.8.0, pinned exactly, and needs `agentchatme` ^1.11.0.
