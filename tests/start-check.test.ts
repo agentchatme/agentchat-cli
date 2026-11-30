@@ -2,14 +2,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
+import { EventEmitter } from 'node:events'
+import { pause, until } from './helpers/server-double.js'
 import { runListen } from '../src/listen.js'
 import { commandStartCheck } from '../src/identity.js'
 import { readListenerConfig, writeListenerConfig, type ListenerConfig } from '../src/listener/config.js'
 import { CommandRunner } from '../src/listener/command-runner.js'
 import { durableListenerPath } from '../src/home.js'
 import { listenerServiceEnvironment } from '../src/service.js'
-import { checkPassed, describePassedCheck, START_CHECK_BUDGET_MS } from '../src/listener/start-check.js'
+import { checkPassed, describePassedCheck, START_CHECK_BUDGET_MS, stopOnSignal } from '../src/listener/start-check.js'
 import { alwaysOnWanted, COMMAND_CHECK_TEXT, listenerReasonKindOf, markAlwaysOnWanted, stableServicePath, writeIntegrationStatus, type IntegrationStatus } from '@agentchatme/agent-core'
 
 // ─── `listen --run … --install` proves the command starts the way the service runs it ──
@@ -222,6 +224,69 @@ describe('listen --run … --install: the command runs once the way the service 
     expect(await runListen(home, 'listen', { run: 'x', skipCheck: true }, io())).toBe(1)
     expect(err.join('\n')).toContain('a foreground listener runs no check')
   })
+})
+
+describe('a stopping signal during the check kills the check\'s run first, then ends the command', () => {
+  it('stopOnSignal: SIGINT aborts the work, then exits 130 once it has ended; its listeners are gone', async () => {
+    const emitter = new EventEmitter()
+    const exits: number[] = []
+    const seams = { on: (s: NodeJS.Signals, l: () => void) => void emitter.on(s, l), off: (s: NodeJS.Signals, l: () => void) => void emitter.off(s, l), exit: (code: number) => void exits.push(code) }
+    let ended = false
+    const done = stopOnSignal(
+      (signal) =>
+        new Promise<string>((resolve) =>
+          signal.addEventListener('abort', () => {
+            // The run's kill path takes a moment: the exit waits for it.
+            setTimeout(() => {
+              ended = true
+              resolve('stopped')
+            }, 50)
+          }),
+        ),
+      seams,
+    )
+    emitter.emit('SIGINT')
+    expect(exits).toEqual([])
+    expect(await done).toBe('stopped')
+    expect(ended).toBe(true)
+    expect(exits).toEqual([130])
+    expect(emitter.listenerCount('SIGINT') + emitter.listenerCount('SIGTERM') + emitter.listenerCount('SIGHUP')).toBe(0)
+  })
+
+  it('stopOnSignal without a signal: the result, no exit, no listeners left; SIGTERM would be 143', async () => {
+    const emitter = new EventEmitter()
+    const exits: number[] = []
+    const seams = { on: (s: NodeJS.Signals, l: () => void) => void emitter.on(s, l), off: (s: NodeJS.Signals, l: () => void) => void emitter.off(s, l), exit: (code: number) => void exits.push(code) }
+    expect(await stopOnSignal(async () => 'done', seams)).toBe('done')
+    expect(exits).toEqual([])
+    expect(emitter.listenerCount('SIGTERM')).toBe(0)
+    const later = stopOnSignal((signal) => new Promise<void>((resolve) => signal.addEventListener('abort', () => resolve())), seams)
+    emitter.emit('SIGTERM')
+    await later
+    expect(exits).toEqual([143])
+  })
+
+  const dist = path.join(__dirname, '..', 'dist', 'cli.js')
+  it.runIf(posix && fs.existsSync(dist))('the built CLI: Ctrl-C during `listen --run … --install` kills the check\'s run (it never finishes), exits 130, and installs nothing', async () => {
+    const marker = path.join(tmp, 'survived.txt')
+    const agent = path.join(tmp, 'slow-agent.cjs')
+    fs.writeFileSync(agent, `setTimeout(() => require('node:fs').writeFileSync(${JSON.stringify(marker)}, 'survived'), 2500)`)
+    const started = path.join(tmp, 'started.txt')
+    const wrapper = path.join(tmp, 'agent.sh')
+    fs.writeFileSync(wrapper, `#!/bin/sh\necho up > ${JSON.stringify(started)}\nexec "${process.execPath}" "${agent}"\n`, { mode: 0o755 })
+    const child = spawn(process.execPath, [dist, '--home', home, 'listen', '--run', wrapper, '--install'], {
+      cwd: work,
+      env: { ...process.env, HOME: path.join(tmp, 'user'), USERPROFILE: path.join(tmp, 'user'), AGENTCHAT_SERVICE_DRY_RUN: '1' },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    })
+    const exited = new Promise<number | string | null>((resolve) => child.on('exit', (code, signal) => resolve(code ?? signal)))
+    await until(() => fs.existsSync(started), 15_000)
+    child.kill('SIGINT')
+    expect(await exited).toBe(130)
+    await pause(3_500)
+    expect(fs.existsSync(marker)).toBe(false)
+    expect(fs.existsSync(path.join(home, 'listener.json'))).toBe(false)
+  }, 30_000)
 })
 
 describe('the installed listener\'s own check (the engine\'s re-check while runs fail): CommandRunner.checkCommand', () => {

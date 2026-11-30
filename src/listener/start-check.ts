@@ -54,12 +54,61 @@ export interface CheckEnvironment {
   readonly service: Pick<ServiceEnvironment, 'base'> | null
 }
 
+/** Where a stopping signal comes from, and how this process ends after it (test seams). */
+export interface SignalSeams {
+  readonly on: (signal: NodeJS.Signals, listener: () => void) => void
+  readonly off: (signal: NodeJS.Signals, listener: () => void) => void
+  readonly exit: (code: number) => void
+}
+
+const PROCESS_SEAMS: SignalSeams = {
+  on: (signal, listener) => void process.on(signal, listener),
+  off: (signal, listener) => void process.off(signal, listener),
+  exit: (code) => process.exit(code),
+}
+
+/** The signals a person or a supervisor stops this command with, and the exit each one means (128 + its number). */
+const STOP_SIGNALS: ReadonlyArray<readonly [NodeJS.Signals, number]> = [
+  ['SIGINT', 130],
+  ['SIGTERM', 143],
+  ['SIGHUP', 129],
+]
+
+/**
+ * Run `work` so that Ctrl-C, SIGTERM or SIGHUP stops it first. The check's
+ * run has a process group of its own (as every run does: it can be killed
+ * with its tree), so a Ctrl-C in the terminal does not reach it, and this
+ * process dying alone would leave it running — the owner's agent, with its
+ * tools, and the key under `--with-key`, its budget timer gone. So a signal
+ * aborts it (its tree SIGTERMed, then SIGKILLed: `spawnRun`), and once it
+ * has ended, this process exits as the signal would have (130, 143, 129).
+ */
+export async function stopOnSignal<T>(work: (signal: AbortSignal) => Promise<T>, seams: SignalSeams = PROCESS_SEAMS): Promise<T> {
+  const controller = new AbortController()
+  let received: number | null = null
+  const listeners = STOP_SIGNALS.map(([signal, code]) => {
+    const listener = (): void => {
+      received ??= code
+      controller.abort()
+    }
+    seams.on(signal, listener)
+    return [signal, listener] as const
+  })
+  try {
+    return await work(controller.signal)
+  } finally {
+    for (const [signal, listener] of listeners) seams.off(signal, listener)
+    if (received !== null) seams.exit(received)
+  }
+}
+
 /**
  * Run a `--run` listener's command once with the check text, as its runs
  * start it in `where`. The home's agent (its key only with `--with-key`);
- * before the home has one, no handle and no key. Never throws.
+ * before the home has one, no handle and no key. A stopping signal kills the
+ * check's run, then ends this process (`stopOnSignal`). Never throws.
  */
-export async function runStartCheck(home: string, config: RunListenerConfig, where: CheckEnvironment): Promise<CommandCheck> {
+export async function runStartCheck(home: string, config: RunListenerConfig, where: CheckEnvironment, seams?: SignalSeams): Promise<CommandCheck> {
   const identity = resolveIdentity(home, { envKey: false })
   const runner = new CommandRunner({
     command: config.command,
@@ -73,7 +122,7 @@ export async function runStartCheck(home: string, config: RunListenerConfig, whe
     withKey: config.with_key && identity !== null,
     env: where.env,
   })
-  return runner.check({ budgetMs: START_CHECK_BUDGET_MS })
+  return stopOnSignal((signal) => runner.check({ budgetMs: START_CHECK_BUDGET_MS, signal }), seams)
 }
 
 /** `90 ms`, `2.4 s`, `12 s`. */
