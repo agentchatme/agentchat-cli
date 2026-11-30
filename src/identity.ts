@@ -2,7 +2,7 @@ import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
 import { agentLockDir, alwaysOnWanted, checkManual, DEFAULT_API_BASE, createIdentityCommands, describeManualSync, integrationStatusAge, integrationStatusFresh, probeHostedMcp, readAlwaysOnInstalledVersion, readCredentials, readIntegrationStatus, renderAnchorBlock, resolveIdentity, syncManual, workdirExposesHome, type DoctorCheck, type DoctorContext, type HostProfile, type IdentityCommands, type RunProfile, type ServedManual, type StatusContext } from '@agentchatme/agent-core'
-import { checkDoctorDetail, runStartCheck, type CheckEnvironment, type RunListenerConfig } from './listener/start-check.js'
+import { checkDoctorDetail, INSIDE_CHECK_RUN, insideCheckRun, runStartCheck, type CheckEnvironment, type RunListenerConfig } from './listener/start-check.js'
 import { describeListenerConfig, readListenerConfig, type ListenerConfig } from './listener/config.js'
 import { forwardUrlProblem, readForwardSecret } from './listener/forward.js'
 import {
@@ -159,6 +159,18 @@ export async function commandStartCheck(home: string, config: RunListenerConfig,
   const fresh = integrationStatusFresh(status)
   if (fresh && evidence === null && status !== null && status.runs_ok > 0 && (status.last_ok_run_at ?? null) !== null) {
     return check('command-check', 'PASS', `the listener's last run that completed ended ${status.last_ok_run_at}, and its runs do not say they fail: not run again here (each check is one run of your agent)`)
+  }
+  if (insideCheckRun(env)) {
+    // What the listener recorded, never another run of the agent.
+    const recorded =
+      !fresh || status === null
+        ? 'the listener has recorded nothing current'
+        : evidence !== null
+          ? `the listener says its runs fail (${evidence.evidence === 'not_started' ? 'the last one did not start' : `${evidence.runs} in a row did not get done`}${evidence.detail !== null ? `: ${evidence.detail}` : ''})`
+          : status.runs_ok > 0
+            ? `the listener's runs do not say they fail (last completed ${status.last_ok_run_at ?? '?'})`
+            : 'no run of the listener has completed yet'
+    return check('command-check', 'WARN', `not run: ${INSIDE_CHECK_RUN}; ${recorded}`)
   }
   let where: CheckEnvironment
   if (alwaysOnWanted(home)) {

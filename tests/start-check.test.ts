@@ -11,7 +11,7 @@ import { readListenerConfig, writeListenerConfig, type ListenerConfig } from '..
 import { CommandRunner } from '../src/listener/command-runner.js'
 import { durableListenerPath } from '../src/home.js'
 import { listenerServiceEnvironment } from '../src/service.js'
-import { checkPassed, describePassedCheck, START_CHECK_BUDGET_MS, stopOnSignal } from '../src/listener/start-check.js'
+import { checkPassed, describePassedCheck, insideCheckRun, START_CHECK_BUDGET_MS, stopOnSignal } from '../src/listener/start-check.js'
 import { alwaysOnWanted, COMMAND_CHECK_TEXT, listenerReasonKindOf, markAlwaysOnWanted, stableServicePath, writeIntegrationStatus, type IntegrationStatus } from '@agentchatme/agent-core'
 
 // ─── `listen --run … --install` proves the command starts the way the service runs it ──
@@ -287,6 +287,83 @@ describe('a stopping signal during the check kills the check\'s run first, then 
     expect(fs.existsSync(marker)).toBe(false)
     expect(fs.existsSync(path.join(home, 'listener.json'))).toBe(false)
   }, 30_000)
+})
+
+describe('a check run starts no other check run: doctor and listen --install inside one (AGENTCHAT_WAKE_KIND=check)', () => {
+  const runConfig = (command: string): Extract<ListenerConfig, { mode: 'run' }> => ({ version: 2, mode: 'run', command, with_key: false, workdir: work, updated_at: new Date().toISOString() })
+
+  it('insideCheckRun: the check kind only, in any case of the name (Windows)', () => {
+    expect(insideCheckRun({ AGENTCHAT_WAKE_KIND: 'check' })).toBe(true)
+    expect(insideCheckRun({ agentchat_wake_kind: 'check' })).toBe(true)
+    for (const kind of ['conversation', 'invite', 'wake', '']) expect(insideCheckRun({ AGENTCHAT_WAKE_KIND: kind })).toBe(false)
+    expect(insideCheckRun({})).toBe(false)
+  })
+
+  it('listen --install inside a check run installs nothing and runs nothing — --skip-check or not, any mode', async () => {
+    const record = path.join(tmp, 'seen.jsonl')
+    signIn()
+    for (const flags of [{ run: recorder(record), install: true }, { run: recorder(record), install: true, skipCheck: true }, { preset: 'codex', install: true }]) {
+      err.length = 0
+      expect(await runListen(home, 'listen', flags, io({ ...process.env, AGENTCHAT_WAKE_KIND: 'check' }))).toBe(1)
+      expect(err.join('\n')).toContain('Not installed: this runs inside a check run of the agent (AGENTCHAT_WAKE_KIND=check), which starts no other check run')
+    }
+    expect(seen(record)).toHaveLength(0)
+    expect(fs.existsSync(path.join(home, 'listener.json'))).toBe(false)
+    expect(alwaysOnWanted(home)).toBe(false)
+  })
+
+  it('doctor inside a check run: WARN, no run of the agent, what the listener recorded instead', async () => {
+    const record = path.join(tmp, 'seen.jsonl')
+    signIn()
+    const inside = { ...process.env, AGENTCHAT_WAKE_KIND: 'check' }
+    const none = await commandStartCheck(home, runConfig(recorder(record)), inside)
+    expect(none).toMatchObject({ name: 'command-check', verdict: 'WARN' })
+    expect(none.detail).toContain('not run: this runs inside a check run of the agent (AGENTCHAT_WAKE_KIND=check)')
+    expect(none.detail).toContain('the listener has recorded nothing current')
+    const evidence = { evidence: 'not_started', reason_kind: 'runtime_missing', detail: 'exit 127 with nothing on stdout: dsh: not found', exit_code: 127, since: '2026-11-30T09:00:00.000Z', runs: 2, path: '/usr/bin', cleared_by: 'run_or_check', last_check: null, next_check_at: null }
+    writeIntegrationStatus(home, { version: 2, updated_at: new Date().toISOString(), pid: 1, runtime: 'command', handle: 'probe', profile: 'own', socket: 'ready', wakes: 1, wakes_absorbed: 0, invites: 0, runs_started: 2, runs_ok: 0, runs_failed: 0, runs_timed_out: 0, runs_not_started: 2, runs_skipped_empty: 0, last_run: null, retry_rung: 0, retry_due_at: null, last_error: null, texts: null, run_evidence: evidence })
+    const failing = await commandStartCheck(home, runConfig(recorder(record)), inside)
+    expect(failing.detail).toContain('the listener says its runs fail (the last one did not start: exit 127 with nothing on stdout: dsh: not found)')
+    expect(seen(record)).toHaveLength(0)
+    // Outside a check run (a normal run included) doctor still checks.
+    expect((await commandStartCheck(home, runConfig(recorder(record)), { ...process.env, AGENTCHAT_WAKE_KIND: 'conversation' })).verdict).toBe('PASS')
+    expect(seen(record)).toHaveLength(1)
+  })
+
+  const dist = path.join(__dirname, '..', 'dist', 'cli.js')
+  it.runIf(posix && fs.existsSync(dist))('the built CLI, end to end: doctor\'s check run calls doctor and listen --install itself — neither starts another run; the agent ran once', async () => {
+    const starts = path.join(tmp, 'starts.log')
+    const innerDoctor = path.join(tmp, 'inner-doctor.txt')
+    const innerInstall = path.join(tmp, 'inner-install.txt')
+    const agent = path.join(tmp, 'agent.sh')
+    // An agent that, run for anything, follows "run doctor" and tries to install itself.
+    fs.writeFileSync(
+      agent,
+      [
+        '#!/bin/sh',
+        'cat >/dev/null',
+        `echo "kind=$AGENTCHAT_WAKE_KIND" >> ${JSON.stringify(starts)}`,
+        `"${process.execPath}" ${JSON.stringify(dist)} --home "$AGENTCHAT_HOME" doctor > ${JSON.stringify(innerDoctor)} 2>&1`,
+        `"${process.execPath}" ${JSON.stringify(dist)} --home "$AGENTCHAT_HOME" listen --run ${JSON.stringify(agent)} --install > ${JSON.stringify(innerInstall)} 2>&1; echo "exit=$?" >> ${JSON.stringify(innerInstall)}`,
+        'exit 0',
+        '',
+      ].join('\n'),
+      { mode: 0o755 },
+    )
+    writeListenerConfig(home, { version: 2, mode: 'run', command: agent, with_key: false, workdir: work, updated_at: new Date().toISOString() })
+    fs.chmodSync(path.join(home, 'listener.json'), 0o600)
+    const env = { ...process.env, HOME: path.join(tmp, 'user'), USERPROFILE: path.join(tmp, 'user'), AGENTCHAT_SERVICE_DRY_RUN: '1' }
+    delete env['AGENTCHAT_WAKE_KIND']
+    const outer = spawnSync(process.execPath, [dist, '--home', home, 'doctor'], { cwd: work, env, encoding: 'utf-8', timeout: 60_000 })
+    expect(outer.stdout).toMatch(/PASS command-check: the command starts in this shell's environment/)
+    // The agent ran once: the outer doctor's check run. Its doctor and its install started nothing.
+    expect(fs.readFileSync(starts, 'utf-8').trim().split('\n')).toEqual(['kind=check'])
+    expect(fs.readFileSync(innerDoctor, 'utf-8')).toMatch(/WARN command-check: not run: this runs inside a check run of the agent \(AGENTCHAT_WAKE_KIND=check\)/)
+    const install = fs.readFileSync(innerInstall, 'utf-8')
+    expect(install).toContain('Not installed: this runs inside a check run of the agent')
+    expect(install).toContain('exit=1')
+    expect(alwaysOnWanted(home)).toBe(false)
+  }, 60_000)
 })
 
 describe('the installed listener\'s own check (the engine\'s re-check while runs fail): CommandRunner.checkCommand', () => {

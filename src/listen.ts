@@ -9,7 +9,7 @@ import { cliClient, invocationFor, offByLegacySwitch } from './home.js'
 import { envKeyConflict, listenerFilesProblem, tightenListenerFiles } from './guards.js'
 import { listenerRunOptions, planListener, type PlanOptions } from './runners.js'
 import { installListenerService, listenerServiceEnvironment, listenerServiceStatus, uninstallListenerService } from './service.js'
-import { checkingLine, checkPassed, describeFailedCheck, describePassedCheck, runStartCheck } from './listener/start-check.js'
+import { checkingLine, checkPassed, describeFailedCheck, describePassedCheck, INSIDE_CHECK_RUN, insideCheckRun, runStartCheck } from './listener/start-check.js'
 
 // ─── `agentchat listen` / `agentchat forward` ───────────────────────────────
 //
@@ -204,6 +204,13 @@ export async function runListen(home: string, mode: 'listen' | 'forward', flags:
       if (stopped !== null) io.out(stopped)
       return 1
     }
+  }
+
+  // A check run belongs to an install, a doctor or the listener's own re-check already under way:
+  // an install from inside it would start another check run, and race that one.
+  if (flags.install === true && insideCheckRun(env)) {
+    io.err(`Not installed: ${INSIDE_CHECK_RUN}, and installs nothing (the install, doctor or listener that started it is still under way).`)
+    return 1
   }
 
   // The listener serves the home's agent only; an exported key that is another agent's is a split.

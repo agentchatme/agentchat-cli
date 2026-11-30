@@ -1,4 +1,4 @@
-import { DEFAULT_API_BASE, resolveIdentity, type CommandCheck, type ServiceEnvironment } from '@agentchatme/agent-core'
+import { DEFAULT_API_BASE, RUN_CONTEXT_ENV, resolveIdentity, type CommandCheck, type ServiceEnvironment } from '@agentchatme/agent-core'
 import { CommandRunner } from './command-runner.js'
 import type { ListenerConfig } from './config.js'
 
@@ -33,6 +33,19 @@ import type { ListenerConfig } from './config.js'
 // supervisor (a container, pm2) would run the agent on every restart. Its
 // runs are watched all the same: a run that does not start is reported
 // (`runs_failing`) and logged.
+//
+// Never from inside a check run (`insideCheckRun`). A check run is the
+// agent, with its tools: told by its status to run `doctor`, it would start
+// a check run of itself, which could do the same, each level a model run in
+// a process group of its own. So inside one (`AGENTCHAT_WAKE_KIND=check` in
+// its environment) `doctor` reads what the listener recorded instead, and
+// `listen --install` installs nothing — the check run belongs to an install,
+// a doctor or the listener's own re-check already under way, and an install
+// from inside it would race that one. That caps the nesting at one level.
+// A normal run (a conversation, an invite) may still start one check from
+// `doctor`: that check run is guarded in turn, so the depth is bounded, and
+// a run's budget kill reaches its `doctor`, whose signal handling kills the
+// check (`stopOnSignal`).
 
 export type RunListenerConfig = Extract<ListenerConfig, { mode: 'run' }>
 
@@ -53,6 +66,15 @@ export interface CheckEnvironment {
   /** The service's: how its base was built, in words; null for this shell's. */
   readonly service: Pick<ServiceEnvironment, 'base'> | null
 }
+
+/** Whether this process runs inside a check run of the agent (`AGENTCHAT_WAKE_KIND=check`, any case of the name, as on Windows). */
+export function insideCheckRun(env: NodeJS.ProcessEnv = process.env): boolean {
+  for (const [key, value] of Object.entries(env)) if (key.toUpperCase() === RUN_CONTEXT_ENV.wakeKind && value?.trim() === 'check') return true
+  return false
+}
+
+/** The fact said when a check is not run from inside a check run. */
+export const INSIDE_CHECK_RUN = 'this runs inside a check run of the agent (AGENTCHAT_WAKE_KIND=check), which starts no other check run: one would start the agent again'
 
 /** Where a stopping signal comes from, and how this process ends after it (test seams). */
 export interface SignalSeams {
