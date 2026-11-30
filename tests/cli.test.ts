@@ -484,13 +484,15 @@ describe('listener.json versions', () => {
   })
 })
 
+// `my-agent --once` does not exist: these installs pass `skipCheck` (the start
+// check refuses a command that does not start; tests/start-check.test.ts).
 describe('listen --install / --uninstall (dry run, sandbox HOME)', () => {
   const io = (extra: Record<string, unknown> = {}) => ({ out: (l: string) => out.push(l), err: (l: string) => err.push(l), cwd: tmp, ...extra })
 
   it('writes listener.json, a durable copy and the service definition; uninstall removes the service and the copy, keeps the config', async () => {
     const shipped = path.join(tmp, 'listener-daemon.js')
     fs.writeFileSync(shipped, '// the shipped listener bundle\n')
-    expect(await runListen(home, 'listen', { run: 'my-agent --once', install: true }, io({ shipped }))).toBe(0)
+    expect(await runListen(home, 'listen', { run: 'my-agent --once', install: true, skipCheck: true }, io({ shipped }))).toBe(0)
     expect(readListenerConfig(home)).toMatchObject({ ok: true, config: { mode: 'run', command: 'my-agent --once', workdir: tmp } })
     expect(fs.readFileSync(durableListenerPath(home), 'utf-8')).toContain('shipped listener bundle')
     expect(alwaysOnWanted(home)).toBe(true)
@@ -506,7 +508,7 @@ describe('listen --install / --uninstall (dry run, sandbox HOME)', () => {
 
     // `listen --install` alone re-installs what is saved.
     out.length = 0
-    expect(await runListen(home, 'listen', { install: true }, io({ shipped }))).toBe(0)
+    expect(await runListen(home, 'listen', { install: true, skipCheck: true }, io({ shipped }))).toBe(0)
     expect(out.join('\n')).toContain('runs `my-agent --once`')
 
     expect(await runListen(home, 'listen', { uninstall: true }, io())).toBe(0)
@@ -524,7 +526,7 @@ describe('listen --install / --uninstall (dry run, sandbox HOME)', () => {
 
     const shipped = path.join(tmp, 'listener-daemon.js')
     fs.writeFileSync(shipped, '//\n')
-    expect(await runListen(home, 'listen', { run: 'my-agent --once', install: true }, io({ shipped, env: { AGENTCHAT_DOORBELL: 'off' } }))).toBe(0)
+    expect(await runListen(home, 'listen', { run: 'my-agent --once', install: true, skipCheck: true }, io({ shipped, env: { AGENTCHAT_DOORBELL: 'off' } }))).toBe(0)
     expect(out.join('\n')).toMatch(/Held off: AGENTCHAT_DOORBELL=off, the old name of AGENTCHAT_INTEGRATION, is captured as AGENTCHAT_INTEGRATION=off .*; set AGENTCHAT_INTEGRATION=off instead/)
     // The definition the dry run wrote under the sandbox HOME, on every OS: a
     // launchd plist, a systemd user unit, or the Windows Startup launcher.
@@ -535,12 +537,12 @@ describe('listen --install / --uninstall (dry run, sandbox HOME)', () => {
 
     // The value as the operator wrote it.
     out.length = 0
-    expect(await runListen(home, 'listen', { install: true }, io({ shipped, env: { AGENTCHAT_DOORBELL: 'false' } }))).toBe(0)
+    expect(await runListen(home, 'listen', { install: true, skipCheck: true }, io({ shipped, env: { AGENTCHAT_DOORBELL: 'false' } }))).toBe(0)
     expect(out.join('\n')).toContain('Held off: AGENTCHAT_DOORBELL=false,')
 
     // The current name set: nothing to capture, no line.
     out.length = 0
-    expect(await runListen(home, 'listen', { install: true }, io({ shipped, env: { AGENTCHAT_INTEGRATION: 'off' } }))).toBe(0)
+    expect(await runListen(home, 'listen', { install: true, skipCheck: true }, io({ shipped, env: { AGENTCHAT_INTEGRATION: 'off' } }))).toBe(0)
     expect(out.join('\n')).not.toContain('Held off')
   })
 
@@ -555,9 +557,9 @@ describe('listen --install / --uninstall (dry run, sandbox HOME)', () => {
     const written = (dir: string): string[] => fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? written(path.join(dir, e.name)) : [fs.readFileSync(path.join(dir, e.name), 'utf-8')]))
     const definition = (): string => written(path.join(tmp, 'user')).filter((text) => text.includes(durableListenerPath(home)) || text.includes(serviceLabelForHome(home))).join('\n')
 
-    expect(await runListen(home, 'listen', { run: 'my-agent --once', install: true }, io({ shipped, env: { AGENTCHAT_INTEGRATION: 'off' } }))).toBe(0)
+    expect(await runListen(home, 'listen', { run: 'my-agent --once', install: true, skipCheck: true }, io({ shipped, env: { AGENTCHAT_INTEGRATION: 'off' } }))).toBe(0)
     expect(definition()).toMatch(/AGENTCHAT_INTEGRATION(?:<\/key>\s*<string>|=|"\) = ")off/)
-    expect(await runListen(home, 'listen', { install: true }, io({ shipped, env: {} }))).toBe(0)
+    expect(await runListen(home, 'listen', { install: true, skipCheck: true }, io({ shipped, env: {} }))).toBe(0)
     expect(definition()).not.toContain('AGENTCHAT_INTEGRATION')
   })
 
@@ -884,7 +886,7 @@ describe('the listener serves only the home\'s agent', () => {
     expect(err).toHaveLength(2)
     expect(err.every((line) => !line.includes('\n') && /AGENTCHAT_API_KEY/.test(line))).toBe(true)
     expect(err.join('')).not.toContain(other)
-    expect(await runListen(home, 'listen', { run: 'x', install: true }, io({ AGENTCHAT_API_KEY: KEY }))).toBe(0)
+    expect(await runListen(home, 'listen', { run: 'x', install: true, skipCheck: true }, io({ AGENTCHAT_API_KEY: KEY }))).toBe(0)
   })
 
   it('no credentials in the home and a key exported: refused too (the listener never takes its key from the environment)', () => {
@@ -916,7 +918,7 @@ describe.skipIf(process.platform === 'win32')('POSIX only (permission bits; Wind
     fs.chmodSync(home, 0o775)
     const shipped = path.join(tmp, 'listener-daemon.js')
     fs.writeFileSync(shipped, '//\n')
-    expect(await runListen(home, 'listen', { run: 'my-agent', install: true }, { out: (l) => out.push(l), err: (l) => err.push(l), cwd: tmp, shipped })).toBe(0)
+    expect(await runListen(home, 'listen', { run: 'my-agent', install: true, skipCheck: true }, { out: (l) => out.push(l), err: (l) => err.push(l), cwd: tmp, shipped })).toBe(0)
     expect(fs.statSync(home).mode & 0o777).toBe(0o700)
     expect(fs.statSync(listenerConfigPath(home)).mode & 0o777).toBe(0o600)
     expect(out.join('\n')).toMatch(/Tightened .* → mode 700/)
@@ -985,7 +987,7 @@ describe.skipIf(!serviceOs)('listen --uninstall: stopped is reported before the 
   async function installed(): Promise<void> {
     const shipped = path.join(tmp, 'listener-daemon.js')
     fs.writeFileSync(shipped, '// the shipped listener bundle\n')
-    expect(await runListen(home, 'listen', { run: 'my-agent --once', install: true }, { ...io(), shipped })).toBe(0)
+    expect(await runListen(home, 'listen', { run: 'my-agent --once', install: true, skipCheck: true }, { ...io(), shipped })).toBe(0)
     expect(fs.existsSync(definition())).toBe(true)
     out.length = 0
   }

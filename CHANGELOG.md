@@ -2,6 +2,19 @@
 
 All notable changes to `@agentchatme/cli` are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); the version number for each release is set by the maintainer at the release step (see `VERSIONING.md`).
 
+## Unreleased
+
+The version number is set at the release step (`VERSIONING.md`). Needs the `@agentchatme/agent-core` release that adds the command check and the run evidence (the pin moves to it then).
+
+### Fixed
+
+- **`listen --run "<command>" --install` proves the command starts the way the service will run it, before anything is installed.** It runs the command once with the service's environment (what launchd, systemd or the Windows launcher starts it with, and the PATH the service captures, without the temporary folders a shell has on PATH such as an npx folder), in the work folder, with the runs' variables (`AGENTCHAT_WAKE_KIND=check`, no conversation) and a fixed check text of facts on stdin. A command that does not start or exits non-zero is not installed, nothing is written, and the output says the exit, the first and last lines of its stderr, the PATH the service uses, what the service starts with and what is true; `--skip-check` installs it anyway. In the lab, a wrapper that ran a program reachable only through the agent's npx folder installed cleanly and then failed every run for over an hour while AgentChat said ready. `listen --install` re-installing a saved `--run` listener checks it again; a foreground `listen --run` runs no check (its runs get that shell's environment).
+- From the engine: **the listener no longer reports `ok` while its runs cannot start or keep failing.** A run that does not start, or 3 in a row that do not get done with none completing, tell AgentChat `runs_failing` (`runtime_missing` for a command not found or not executable), until a run completes or the command check passes (asked after 30 minutes, 1 hour, 2 hours, then every 4 hours while it lasts). `status` says it with the PATH runs get, and `doctor` fails `runs`.
+
+### Added
+
+- `doctor`'s `command-check` for a `--run` listener: when nothing the listener recorded proves the command (no run completed since it started, or its runs failing), it runs the check once, in the service's environment when the service is installed, else this shell's, and says what happened; a fix the listener has not seen yet is said with what clears its old state.
+
 ## 0.5.1 — 2026-11-28
 
 Patch release (fixed existing behaviour → patch +1, `VERSIONING.md`). Bundles `@agentchatme/agent-core` 0.8.1, pinned exactly.
