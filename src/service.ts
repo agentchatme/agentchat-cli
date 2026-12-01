@@ -1,8 +1,8 @@
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 import { VERSION } from './version.js'
-import { alwaysOnWanted, atomicCopyFile, clearAlwaysOnInstalledVersion, clearAlwaysOnOptOut, clearAlwaysOnWanted, installService, markAlwaysOnInstalledVersion, markAlwaysOnWanted, readAlwaysOnInstalledVersion, serviceDefinitionCurrent, serviceStatus, uninstallService, clearIntegrationStatus } from '@agentchatme/agent-core'
-import { durableListenerPath, serviceEnvFrom, serviceLabelForHome, shippedListenerPath } from './home.js'
+import { alwaysOnWanted, atomicCopyFile, clearAlwaysOnInstalledVersion, clearAlwaysOnOptOut, clearAlwaysOnWanted, installService, markAlwaysOnInstalledVersion, markAlwaysOnWanted, readAlwaysOnInstalledVersion, serviceDefinitionCurrent, serviceEnvironment, serviceStatus, uninstallService, clearIntegrationStatus, type ServiceEnvironment } from '@agentchatme/agent-core'
+import { durableListenerPath, LISTENER_LOG_LEVEL, LISTENER_LOG_LEVEL_ENV, serviceEnvFrom, serviceLabelForHome, shippedListenerPath } from './home.js'
 import { forwardSecretPath } from './listener/forward.js'
 
 // ─── The listener as a background service ───────────────────────────────────
@@ -30,6 +30,21 @@ function serviceOpts(home: string, options: ListenerServiceOptions) {
     entry: durableListenerPath(home),
     env: serviceEnvFrom(options.env ?? process.env, options.extraEnv ?? []),
   }
+}
+
+/**
+ * The environment the installed listener's process will have, before
+ * anything is installed: what the service manager starts it with, the
+ * definition's variables (PATH as the service captures it, without an npx
+ * folder), and the log level the listener sets itself. A `--run` command's
+ * runs get this, then their own variables (`commandRunEnv`). From the same
+ * plan `installListenerService` writes; throws what it would.
+ */
+export function listenerServiceEnvironment(home: string, options: ListenerServiceOptions = {}): ServiceEnvironment {
+  const service = serviceEnvironment(serviceOpts(home, options), options.env ?? process.env)
+  const env = { ...service.env }
+  if (env[LISTENER_LOG_LEVEL_ENV] === undefined) env[LISTENER_LOG_LEVEL_ENV] = LISTENER_LOG_LEVEL
+  return { ...service, env }
 }
 
 /** Copy the listener out of this install and register the service. Throws on failure; idempotent. */

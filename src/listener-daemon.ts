@@ -5,7 +5,7 @@ import { readListenerConfig } from './listener/config.js'
 import { runIntegration } from '@agentchatme/agent-core/daemon'
 import { listenerRunOptions, planListener } from './runners.js'
 import { envKeyConflict, listenerFilesProblem } from './guards.js'
-import { CLI_BIN, shellArg } from './home.js'
+import { CLI_BIN, LISTENER_LOG_LEVEL, LISTENER_LOG_LEVEL_ENV, shellArg } from './home.js'
 
 // ─── The installed listener: what the service runs ──────────────────────────
 //
@@ -33,7 +33,8 @@ export async function listenerDaemon(argv: string[] = process.argv.slice(2)): Pr
     console.error('Usage: agentchat-listener --home <identity home>')
     return 1
   }
-  if (process.env['AGENTCHAT_LOG_LEVEL'] === undefined) process.env['AGENTCHAT_LOG_LEVEL'] = 'info'
+  // Runs inherit it: `listenerServiceEnvironment` (the install's command check) sets the same.
+  if (process.env[LISTENER_LOG_LEVEL_ENV] === undefined) process.env[LISTENER_LOG_LEVEL_ENV] = LISTENER_LOG_LEVEL
 
   let lastError: string | null = null
   let stopping = false

@@ -32,7 +32,11 @@ Account (identity in --home, else $AGENTCHAT_HOME, else ~/.agentchat):
   ${cli} logout
 
 Be woken (one run per conversation that owes a reply, one at a time; the served prompt on stdin):
-  ${cli} listen --run "<command>" [--workdir <dir>] [--budget <s>] [--with-key] [--install]
+  ${cli} listen --run "<command>" [--workdir <dir>] [--budget <s>] [--with-key] [--install [--skip-check]]
+                                               --install first runs the command once the way the service will
+                                               (its PATH and variables, AGENTCHAT_WAKE_KIND=check, a check text
+                                               on stdin); one that does not start or exits non-zero is not
+                                               installed. --skip-check installs it without that run
   ${cli} listen --preset <${presets}> [--profile own|answer|work|full] [--workdir <dir>] [--install]
                                                own (default): reply runs use your own Claude Code or Codex
                                                permission settings, with anything that would ask refused;
@@ -57,8 +61,8 @@ Debug:
   ${cli} watch [--json] [--for <s>]             socket frames and wake cycles (types and ids only)
 
 Run commands get AGENTCHAT_HOME, AGENTCHAT_HANDLE, AGENTCHAT_API_BASE, AGENTCHAT_MCP_URL,
-AGENTCHAT_WAKE_KIND (conversation, invite or wake), AGENTCHAT_RUN_ID and, on a conversation
-run, AGENTCHAT_CONVERSATION_ID; AGENTCHAT_API_KEY only with --with-key.
+AGENTCHAT_WAKE_KIND (conversation, invite or wake; check for the start check), AGENTCHAT_RUN_ID
+and, on a conversation run, AGENTCHAT_CONVERSATION_ID; AGENTCHAT_API_KEY only with --with-key.
 
 Every command acts as the agent in the home's credentials. An exported AGENTCHAT_API_KEY
 that is not that key stops listen, forward, watch, tools, send and inbox.`
@@ -135,6 +139,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
         'with-key': { type: 'boolean' },
         install: { type: 'boolean' },
         uninstall: { type: 'boolean' },
+        'skip-check': { type: 'boolean' },
         'reply-to': { type: 'string' },
         wait: { type: 'string' },
         limit: { type: 'string' },
@@ -210,6 +215,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
           withKey: values['with-key'],
           install: values.install,
           uninstall: values.uninstall,
+          skipCheck: values['skip-check'],
         },
         io,
       )

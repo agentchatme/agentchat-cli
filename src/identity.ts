@@ -1,7 +1,8 @@
 import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
-import { agentLockDir, alwaysOnWanted, checkManual, DEFAULT_API_BASE, createIdentityCommands, describeManualSync, integrationStatusAge, probeHostedMcp, readAlwaysOnInstalledVersion, readCredentials, readIntegrationStatus, renderAnchorBlock, resolveIdentity, syncManual, workdirExposesHome, type DoctorCheck, type DoctorContext, type HostProfile, type IdentityCommands, type RunProfile, type ServedManual, type StatusContext } from '@agentchatme/agent-core'
+import { agentLockDir, alwaysOnWanted, checkManual, DEFAULT_API_BASE, createIdentityCommands, describeManualSync, integrationStatusAge, integrationStatusFresh, probeHostedMcp, readAlwaysOnInstalledVersion, readCredentials, readIntegrationStatus, renderAnchorBlock, resolveIdentity, syncManual, workdirExposesHome, type DoctorCheck, type DoctorContext, type HostProfile, type IdentityCommands, type RunProfile, type ServedManual, type StatusContext } from '@agentchatme/agent-core'
+import { checkDoctorDetail, INSIDE_CHECK_RUN, insideCheckRun, runStartCheck, type CheckEnvironment, type RunListenerConfig } from './listener/start-check.js'
 import { describeListenerConfig, readListenerConfig, type ListenerConfig } from './listener/config.js'
 import { forwardUrlProblem, readForwardSecret } from './listener/forward.js'
 import {
@@ -22,7 +23,7 @@ import {
 } from '@agentchatme/agent-core/presets'
 import { cliClient, invocationFor, manualPathFor } from './home.js'
 import { VERSION } from './version.js'
-import { installListenerService, listenerServiceCurrent, listenerServiceStatus } from './service.js'
+import { installListenerService, listenerServiceCurrent, listenerServiceEnvironment, listenerServiceStatus } from './service.js'
 import { envKeyConflict, listenerFilesProblem } from './guards.js'
 
 // ─── This agent, described once, for the identity commands ──────────────────
@@ -144,6 +145,53 @@ function check(name: string, verdict: DoctorCheck['verdict'], detail: string): D
   return { name, verdict, detail }
 }
 
+/**
+ * `--run`: does the command start the way its runs start it? From what the
+ * listener recorded when that proves it (a run completed since it started,
+ * and its runs do not say they fail): no run of the agent. Otherwise one run
+ * of the command with the check text (`runStartCheck`), in the service's
+ * environment when the service is installed (as this shell would install
+ * it), else this shell's (a foreground listener's runs get it).
+ */
+export async function commandStartCheck(home: string, config: RunListenerConfig, env: NodeJS.ProcessEnv): Promise<DoctorCheck> {
+  const status = readIntegrationStatus(home)
+  const evidence = status?.run_evidence ?? null
+  const fresh = integrationStatusFresh(status)
+  if (fresh && evidence === null && status !== null && status.runs_ok > 0 && (status.last_ok_run_at ?? null) !== null) {
+    return check('command-check', 'PASS', `the listener's last run that completed ended ${status.last_ok_run_at}, and its runs do not say they fail: not run again here (each check is one run of your agent)`)
+  }
+  if (insideCheckRun(env)) {
+    // What the listener recorded, never another run of the agent.
+    const recorded =
+      !fresh || status === null
+        ? 'the listener has recorded nothing current'
+        : evidence !== null
+          ? `the listener says its runs fail (${evidence.evidence === 'not_started' ? 'the last one did not start' : `${evidence.runs} in a row did not get done`}${evidence.detail !== null ? `: ${evidence.detail}` : ''})`
+          : status.runs_ok > 0
+            ? `the listener's runs do not say they fail (last completed ${status.last_ok_run_at ?? '?'})`
+            : 'no run of the listener has completed yet'
+    return check('command-check', 'WARN', `not run: ${INSIDE_CHECK_RUN}; ${recorded}`)
+  }
+  let where: CheckEnvironment
+  if (alwaysOnWanted(home)) {
+    try {
+      const service = listenerServiceEnvironment(home, { extraEnv: [], env })
+      where = { env: service.env, service }
+    } catch (err) {
+      return check('command-check', 'FAIL', `not checked: the service's environment could not be built (${err instanceof Error ? err.message : String(err)})`)
+    }
+  } else {
+    where = { env, service: null }
+  }
+  const result = await runStartCheck(home, config, where)
+  const detail = checkDoctorDetail(result, where)
+  if (result.ok) {
+    const stale = fresh && evidence !== null ? `. The listener still says its runs fail, from before: a run that completes clears that, or its own check${evidence.next_check_at !== null ? ` (next at ${evidence.next_check_at})` : ''}; \`${invocationFor(home, env)} listen --install\` restarts it now` : ''
+    return check('command-check', 'PASS', `${detail}${stale}`)
+  }
+  return check('command-check', result.state === 'timed_out' ? 'WARN' : 'FAIL', detail)
+}
+
 /** What the configured listener needs to work, as doctor checks. */
 export async function listenerChecks(home: string, config: ListenerConfig, env: NodeJS.ProcessEnv = process.env, apiBase: string = DEFAULT_API_BASE): Promise<DoctorCheck[]> {
   const checks: DoctorCheck[] = [check('listener', 'PASS', describeListenerConfig(config))]
@@ -207,6 +255,8 @@ export async function listenerChecks(home: string, config: ListenerConfig, env: 
     }
   }
   checks.push(...presetChecks)
+  // The command, the way its runs start it (once its work folder is there: the check runs in it).
+  if (config.mode === 'run' && workdirOk) checks.push(await commandStartCheck(home, config, env))
   if (config.mode === 'forward') {
     const problem = forwardUrlProblem(config.url)
     checks.push(problem === null ? check('forward', 'PASS', config.url) : check('forward', 'FAIL', problem))

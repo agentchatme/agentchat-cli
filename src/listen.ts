@@ -8,7 +8,8 @@ import { presetNamed, presetNames } from '@agentchatme/agent-core/presets'
 import { cliClient, invocationFor, offByLegacySwitch } from './home.js'
 import { envKeyConflict, listenerFilesProblem, tightenListenerFiles } from './guards.js'
 import { listenerRunOptions, planListener, type PlanOptions } from './runners.js'
-import { installListenerService, listenerServiceStatus, uninstallListenerService } from './service.js'
+import { installListenerService, listenerServiceEnvironment, listenerServiceStatus, uninstallListenerService } from './service.js'
+import { checkingLine, checkPassed, describeFailedCheck, describePassedCheck, INSIDE_CHECK_RUN, insideCheckRun, runStartCheck } from './listener/start-check.js'
 
 // ─── `agentchat listen` / `agentchat forward` ───────────────────────────────
 //
@@ -31,6 +32,12 @@ import { installListenerService, listenerServiceStatus, uninstallListenerService
 // is the opt-in to give runs a project. A re-install keeps the folder the
 // installed preset listener already has, and any change to an installed
 // listener's folder that the flags did not ask for is said in one line.
+//
+// Before a `--run` listener is installed, its command runs once the way the
+// service will start it (`listener/start-check.ts`): one that does not start
+// or exits non-zero is not installed — nothing is written — and the output
+// says why, unless `--skip-check`. A foreground `listen --run` runs no check:
+// its runs get this very shell's environment.
 
 export interface ListenFlags {
   readonly run?: string | undefined
@@ -43,6 +50,8 @@ export interface ListenFlags {
   readonly withKey?: boolean | undefined
   readonly install?: boolean | undefined
   readonly uninstall?: boolean | undefined
+  /** `--skip-check`: install a `--run` listener without running its command first. */
+  readonly skipCheck?: boolean | undefined
 }
 
 export interface ListenIo {
@@ -197,6 +206,13 @@ export async function runListen(home: string, mode: 'listen' | 'forward', flags:
     }
   }
 
+  // A check run belongs to an install, a doctor or the listener's own re-check already under way:
+  // an install from inside it would start another check run, and race that one.
+  if (flags.install === true && insideCheckRun(env)) {
+    io.err(`Not installed: ${INSIDE_CHECK_RUN}, and installs nothing (the install, doctor or listener that started it is still under way).`)
+    return 1
+  }
+
   // The listener serves the home's agent only; an exported key that is another agent's is a split.
   const conflict = envKeyConflict(home, env)
   if (conflict !== null) {
@@ -208,6 +224,8 @@ export async function runListen(home: string, mode: 'listen' | 'forward', flags:
   const nothingGiven = flags.run === undefined && flags.preset === undefined && flags.to === undefined
   let config: ListenerConfig
   let workdirNote: string | null = null
+  // Written only once the install goes ahead (after the check): a refused install changes nothing.
+  let toWrite: ListenerConfigInput | null = null
   if (flags.install === true && nothingGiven && mode === 'listen') {
     const saved = readListenerConfig(home)
     if (!saved.ok) {
@@ -223,15 +241,21 @@ export async function runListen(home: string, mode: 'listen' | 'forward', flags:
       return 1
     }
     workdirNote = built.workdirNote ?? null
-    if (flags.install === true) config = writeListenerConfig(home, built.config)
-    else {
-      const parsed = ListenerConfigSchema.safeParse(built.config)
-      if (!parsed.success) {
-        io.err(parsed.error.issues[0]?.message ?? 'invalid listener config')
-        return 1
-      }
-      config = parsed.data
+    const parsed = ListenerConfigSchema.safeParse(built.config)
+    if (!parsed.success) {
+      io.err(parsed.error.issues[0]?.message ?? 'invalid listener config')
+      return 1
     }
+    config = parsed.data
+    if (flags.install === true) toWrite = built.config
+  }
+  if (flags.skipCheck === true && (flags.install !== true || config.mode !== 'run')) {
+    io.err(
+      config.mode !== 'run'
+        ? '--skip-check belongs to a `--run` listener\'s install: only its command is checked before it is installed'
+        : '--skip-check belongs to `--install`: a foreground listener runs no check (its runs get this shell\'s environment)',
+    )
+    return 1
   }
 
   let plan
@@ -256,6 +280,29 @@ export async function runListen(home: string, mode: 'listen' | 'forward', flags:
   const workdirLines = workdirNote !== null ? [workdirNote] : []
 
   if (flags.install === true) {
+    // A `--run` command is checked the way the service will start it, before anything is written.
+    const checkLines: string[] = []
+    if (config.mode === 'run' && flags.skipCheck !== true) {
+      let where
+      try {
+        // The same plan the install writes (a `--run` listener captures no preset variables).
+        const service = listenerServiceEnvironment(home, { extraEnv: [], env })
+        where = { env: service.env, service }
+      } catch (err) {
+        io.err(`Could not install the listener service: ${err instanceof Error ? err.message : String(err)}`)
+        return 1
+      }
+      io.out(checkingLine())
+      const check = await runStartCheck(home, config, where)
+      if (!checkPassed(check)) {
+        io.err(describeFailedCheck(check, config, where).join('\n'))
+        return 1
+      }
+      checkLines.push(describePassedCheck(check))
+    } else if (config.mode === 'run') {
+      checkLines.push("  – not checked (--skip-check): if its runs do not start, AgentChat shows the listener's runs as failing until one completes")
+    }
+    if (toWrite !== null) config = writeListenerConfig(home, toWrite)
     if (config.mode === 'forward') ensureForwardSecret(home)
     // The boot service runs what listener.json says: it and the home must be
     // the owner's own, or the service will refuse them at every start.
@@ -271,6 +318,7 @@ export async function runListen(home: string, mode: 'listen' | 'forward', flags:
       io.out(
         [
           `Listener installed (${label}): ${describeListenerConfig(config)}.`,
+          ...checkLines,
           ...workdirLines.map((l) => `  ${l}`),
           `  ${listenerServiceStatus(home)}`,
           ...(offByLegacySwitch(env) ? [`  Held off: ${INTEGRATION_ENV_LEGACY}=${env[INTEGRATION_ENV_LEGACY]?.trim() ?? 'off'}, the old name of ${INTEGRATION_ENV}, is captured as ${INTEGRATION_ENV}=off — the service holds no socket and starts no run; set ${INTEGRATION_ENV}=off instead.`] : []),

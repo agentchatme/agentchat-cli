@@ -214,6 +214,38 @@ describe('agentchat listen --run: could not process, end to end', () => {
     expect(readIntegrationStatus(home)?.could_not_process).toMatchObject({ runtime_check: false, reported: 0, report_errors: 0 })
   }, 40_000)
 
+  it.skipIf(process.platform === 'win32')('pd01: a wrapper that execs a program missing from PATH — every run dies at once (exit 127); the listener report says runs_failing (runtime_missing) after the first, and status says why, with the PATH runs get', async () => {
+    await conversationRunServer({ waiting: 1 })
+    const wrapper = path.join(tmp, 'run-agentchat.sh')
+    fs.writeFileSync(wrapper, '#!/bin/sh\nexec dsh-not-on-this-path --profile headless -\n', { mode: 0o755 })
+    const controller = stoppable()
+    const done = tracked(runListen(home, 'listen', { run: wrapper }, io(controller.signal)))
+    await until(() => (readIntegrationStatus(home)?.run_evidence ?? null) !== null, 20_000)
+    const status = readIntegrationStatus(home)!
+    controller.abort()
+    expect(await done).toBe(0)
+    expect(status.last_run).toMatchObject({ state: 'not_started', exit_code: 127 })
+    expect(status.run_evidence).toMatchObject({ evidence: 'not_started', reason_kind: 'runtime_missing', exit_code: 127, runs: 1, cleared_by: 'run_or_check' })
+    expect(status.listener_report).toMatchObject({ state: 'runs_failing', reason_kind: 'runtime_missing' })
+    const text = formatIntegrationStatus(status).join('\n')
+    expect(text).toContain('runs failing (seen in the runs): the last run did not start (exit 127)')
+    expect(text).toContain('dsh-not-on-this-path')
+    expect(text).toContain(`runs get PATH=${process.env['PATH']}`)
+    // Not one conversation's fault: nothing reported as could not process.
+    expect(server.processingFailures).toEqual([])
+  }, 40_000)
+
+  it('a foreground listener runs no start check: the first run its command sees is a conversation run', async () => {
+    await conversationRunServer({ waiting: 1 })
+    const record = path.join(tmp, 'no-check.jsonl')
+    const controller = stoppable()
+    const done = tracked(runListen(home, 'listen', { run: recordingCommand(record) }, io(controller.signal)))
+    await until(() => readRuns(record).length >= 1, 20_000)
+    controller.abort()
+    expect(await done).toBe(0)
+    expect(readRuns(record).map((r) => r.kind)).toEqual(['conversation'])
+  }, 40_000)
+
   it('`paused`: the conversation paused for this agent is in the status file until the pause ends, said plainly', async () => {
     await conversationRunServer({ waiting: 2 })
     const pausedUntil = new Date(Date.now() + 24 * 3_600_000).toISOString()

@@ -87,6 +87,10 @@ export function durableListenerPath(home: string): string {
   return path.join(home, 'bin', 'agentchat-listener.mjs')
 }
 
+/** The log level the installed listener sets when its service sets none (`listener-daemon.ts`); its runs inherit it. */
+export const LISTENER_LOG_LEVEL_ENV = 'AGENTCHAT_LOG_LEVEL'
+export const LISTENER_LOG_LEVEL = 'info'
+
 /** The listener bundle shipped beside this CLI bundle (`dist/listener-daemon.js`). */
 export function shippedListenerPath(): string {
   return path.join(path.dirname(fileURLToPath(import.meta.url)), 'listener-daemon.js')

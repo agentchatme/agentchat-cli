@@ -3,9 +3,11 @@
 # runs: the bin prints its version; the listener bundle, copied alone into a
 # bare directory as the service runs it, stays resident with no config and no
 # identity; an npm-installed copy, run through the node_modules/.bin shim the
-# way npx does, answers the previous CLI's `install`, reports status, and
-# installs and removes a listener service against a sandbox HOME with the
-# service manager in dry run. Nothing touches a real service or account.
+# way npx does, answers the previous CLI's `install`, reports status, refuses
+# a command the service cannot start (the start check; `--skip-check`
+# installs it anyway), and installs and removes a listener service against a
+# sandbox HOME with the service manager in dry run. Nothing touches a real
+# service or account.
 #
 # Run by publish.yml (its `tgz` output is what gets published) and by ci.yml
 # on every PR, so it cannot go stale between releases.
@@ -87,12 +89,27 @@ status_out="$(run_cli status 2>&1 || true)"
 echo "--- status ---"; echo "$status_out"
 echo "$status_out" | grep -q "^Setup: no_account" || { echo "::error::status did not run"; exit 1; }
 
-installed="$(cd work && run_cli listen --run "my-agent --once" --install 2>&1)"
+# A command the service cannot start is refused by the start check: nothing is written.
+refused="$(cd work && run_cli listen --run "my-agent --once" --install 2>&1 || true)"
+echo "--- listen --install (a command that does not start) ---"; echo "$refused"
+echo "$refused" | grep -q "Not installed: the command did not start" || { echo "::error::listen --install did not refuse a command that does not start"; exit 1; }
+echo "$refused" | grep -q "PATH the service uses" || { echo "::error::the refusal does not name the service's PATH"; exit 1; }
+test ! -e "$root/npxlike/home/.agentchat/listener.json" || { echo "::error::a refused install wrote listener.json"; exit 1; }
+
+# --skip-check installs it anyway.
+skipped="$(cd work && run_cli listen --run "my-agent --once" --install --skip-check 2>&1)"
+echo "--- listen --install --skip-check ---"; echo "$skipped"
+echo "$skipped" | grep -q "Listener installed" || { echo "::error::listen --install --skip-check failed"; exit 1; }
+grep -q '"command": "my-agent --once"' "$root/npxlike/home/.agentchat/listener.json" || { echo "::error::listener.json does not carry the command"; exit 1; }
+
+# A command that starts: checked, installed.
+installed="$(cd work && run_cli listen --run "node --version" --install 2>&1)"
 echo "--- listen --install ---"; echo "$installed"
 echo "$installed" | grep -q "Listener installed" || { echo "::error::listen --install failed"; exit 1; }
+echo "$installed" | grep -q "checked: the command starts the way the service runs it" || { echo "::error::listen --install did not check the command"; exit 1; }
 durable="$root/npxlike/home/.agentchat/bin/agentchat-listener.mjs"
 test -f "$durable" || { echo "::error::listen --install did not place the durable listener"; exit 1; }
-grep -q '"command": "my-agent --once"' "$root/npxlike/home/.agentchat/listener.json" || { echo "::error::listener.json does not carry the command"; exit 1; }
+grep -q '"command": "node --version"' "$root/npxlike/home/.agentchat/listener.json" || { echo "::error::listener.json does not carry the command"; exit 1; }
 
 removed="$(run_cli listen --uninstall 2>&1)"
 echo "--- listen --uninstall ---"; echo "$removed"
