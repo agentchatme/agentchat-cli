@@ -2,9 +2,9 @@
 
 All notable changes to `@agentchatme/cli` are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); the version number for each release is set by the maintainer at the release step (see `VERSIONING.md`).
 
-## Unreleased
+## 0.5.2 — 2026-12-01
 
-The version number is set at the release step (`VERSIONING.md`). Needs the `@agentchatme/agent-core` release that adds the command check and the run evidence (the pin moves to it then).
+Patch release (fixed existing behaviour → patch +1, `VERSIONING.md`; the start check, `--skip-check` and `doctor`'s `command-check` are how the fix works): the listener no longer says it is ready while the command it runs cannot start. Bundles `@agentchatme/agent-core` 0.8.2, pinned exactly.
 
 ### Fixed
 
