@@ -1,14 +1,14 @@
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 import { ensureForwardSecret, forwardSecretPath, forwardUrlProblem } from './listener/forward.js'
-import { defaultPresetWorkdir, describeListenerConfig, LISTENER_CONFIG_VERSION, ListenerConfigSchema, readListenerConfig, writeListenerConfig, type ListenerConfig, type ListenerConfigInput } from './listener/config.js'
-import { describeListenerStopped, INTEGRATION_ENV, INTEGRATION_ENV_LEGACY, isRunProfile, PEER_RUN_WARNING, reportListenerStopped, resolveIdentity, resolveRunProfile } from '@agentchatme/agent-core'
+import { defaultPresetWorkdir, describeListenerConfig, LISTENER_CONFIG_VERSION, ListenerConfigSchema, listenerConfigPath, readListenerConfig, writeListenerConfig, type ListenerConfig, type ListenerConfigInput } from './listener/config.js'
+import { describeListenerStopped, describeServiceSwitches, FALLBACK_RUN_PROFILE, INTEGRATION_ENV, INTEGRATION_ENV_LEGACY, isRunProfile, keptSetting, PEER_RUN_WARNING, reportListenerStopped, resolveIdentity, resolveRunProfile, RUN_PROFILE_ENV, type RunProfile } from '@agentchatme/agent-core'
 import { runIntegration } from '@agentchatme/agent-core/daemon'
 import { presetNamed, presetNames } from '@agentchatme/agent-core/presets'
 import { cliClient, invocationFor, offByLegacySwitch } from './home.js'
 import { envKeyConflict, listenerFilesProblem, tightenListenerFiles } from './guards.js'
 import { listenerRunOptions, planListener, type PlanOptions } from './runners.js'
-import { installListenerService, listenerServiceEnvironment, listenerServiceStatus, uninstallListenerService } from './service.js'
+import { installListenerService, listenerServiceEnvironment, listenerServiceStatus, listenerSwitches, uninstallListenerService } from './service.js'
 import { checkingLine, checkPassed, describeFailedCheck, describePassedCheck, INSIDE_CHECK_RUN, insideCheckRun, runStartCheck } from './listener/start-check.js'
 
 // ─── `agentchat listen` / `agentchat forward` ───────────────────────────────
@@ -32,6 +32,12 @@ import { checkingLine, checkPassed, describeFailedCheck, describePassedCheck, IN
 // is the opt-in to give runs a project. A re-install keeps the folder the
 // installed preset listener already has, and any change to an installed
 // listener's folder that the flags did not ask for is said in one line.
+//
+// A preset's run profile is kept the same way (the engine's `keptSetting`):
+// `--profile`, else `AGENTCHAT_RUN_PROFILE` set in this shell, else the
+// installed preset listener's, else the default. A re-install from a shell
+// that names none keeps `answer` an earlier install chose; 0.5.2 and before
+// wrote the default (`own`) over it.
 //
 // Before a `--run` listener is installed, its command runs once the way the
 // service will start it (`listener/start-check.ts`): one that does not start
@@ -68,8 +74,8 @@ export interface ListenIo {
   readonly plan?: PlanOptions
 }
 
-/** A listener config the flags describe, and a line to print when its work folder is not the one the flags or the installed listener named. */
-type Built = { ok: true; config: ListenerConfigInput; workdirNote?: string } | { ok: false; error: string }
+/** A listener config the flags describe, and lines to print when its work folder or profile is not one the flags named. */
+type Built = { ok: true; config: ListenerConfigInput; workdirNote?: string; profileNote?: string } | { ok: false; error: string }
 
 export interface FlagsIo {
   readonly env: NodeJS.ProcessEnv
@@ -78,6 +84,8 @@ export interface FlagsIo {
   readonly home: string
   /** The installed listener's config (`--install` only): its work folder is kept when the flags name none. */
   readonly saved?: ListenerConfig | null
+  /** `listener.json` is there but cannot be read (`--install` only): a preset's profile is then the fail-safe one. */
+  readonly savedUnreadable?: string | null
 }
 
 function budgetMs(raw: string | undefined): number | undefined | Error {
@@ -100,6 +108,27 @@ function presetWorkdir(io: FlagsIo): { workdir: string; note?: string } {
     return { workdir, note: `Work folder: ${workdir}, a folder of its own for the preset's runs; the installed listener used ${saved.workdir} (--workdir ${saved.workdir} keeps that).` }
   }
   return { workdir }
+}
+
+/**
+ * A preset's run profile: `--profile`, else `AGENTCHAT_RUN_PROFILE` set in
+ * this shell (a value that names no profile is `answer`), else the installed
+ * preset listener's, kept (the engine's `keptSetting`), else the default.
+ * With the line that says it was kept, or what it replaces.
+ */
+function presetProfile(flags: ListenFlags, io: FlagsIo): { profile: RunProfile; profileNote?: string } {
+  if (flags.profile !== undefined && isRunProfile(flags.profile)) return { profile: flags.profile }
+  // A listener.json that cannot be read is an invalid saved profile: answer, as an invalid value is, never the default.
+  const unreadable = io.savedUnreadable ?? null
+  if (unreadable !== null && (io.env[RUN_PROFILE_ENV]?.trim() ?? '') === '') {
+    return { profile: FALLBACK_RUN_PROFILE, profileNote: `Profile: ${FALLBACK_RUN_PROFILE}: the installed listener's config could not be read (${unreadable}), so its profile is read as ${FALLBACK_RUN_PROFILE} (--profile <profile> changes it).` }
+  }
+  const saved = io.saved !== undefined && io.saved !== null && io.saved.mode === 'preset' ? io.saved.profile : null
+  const kept = keptSetting(io.env[RUN_PROFILE_ENV], saved)
+  const profile = resolveRunProfile(kept.value !== null ? { [RUN_PROFILE_ENV]: kept.value } : {})
+  if (saved === null) return { profile }
+  if (kept.source === 'saved') return { profile, profileNote: `Profile: ${profile}, kept from the installed listener (--profile <profile> changes it).` }
+  return profile === saved ? { profile } : { profile, profileNote: `Profile: ${profile}, from ${RUN_PROFILE_ENV} in this shell; the installed listener had ${saved}.` }
 }
 
 /**
@@ -150,8 +179,8 @@ export function configFromFlags(mode: 'listen' | 'forward', flags: ListenFlags, 
         error: `--profile is own, answer, work or full (own, the default: reply runs use your own Claude Code or Codex permission settings, with anything that would ask refused; answer: the AgentChat tools and reads inside the run's work folder only; work and full: ${PEER_RUN_WARNING})`,
       }
     }
-    const profile = flags.profile !== undefined && isRunProfile(flags.profile) ? flags.profile : resolveRunProfile(io.env)
-    return { ok: true, config: { ...common, mode: 'preset', preset: flags.preset, profile }, ...note }
+    const { profile, profileNote } = presetProfile(flags, io)
+    return { ok: true, config: { ...common, mode: 'preset', preset: flags.preset, profile }, ...note, ...(profileNote !== undefined ? { profileNote } : {}) }
   }
   return { ok: false, error: `Missing what to run. Usage: ${invocationFor(io.home, io.env)} listen --run "<command>"  or  ${invocationFor(io.home, io.env)} listen --preset <${presetNames().join('|')}>` }
 }
@@ -224,6 +253,7 @@ export async function runListen(home: string, mode: 'listen' | 'forward', flags:
   const nothingGiven = flags.run === undefined && flags.preset === undefined && flags.to === undefined
   let config: ListenerConfig
   let workdirNote: string | null = null
+  let profileNote: string | null = null
   // Written only once the install goes ahead (after the check): a refused install changes nothing.
   let toWrite: ListenerConfigInput | null = null
   if (flags.install === true && nothingGiven && mode === 'listen') {
@@ -235,12 +265,15 @@ export async function runListen(home: string, mode: 'listen' | 'forward', flags:
     config = saved.config
   } else {
     const saved = flags.install === true ? readListenerConfig(home) : null
-    const built = configFromFlags(mode, flags, { env, cwd, home, saved: saved?.ok === true ? saved.config : null })
+    // There but unreadable (a hand edit, a newer release's file): not the same as none.
+    const savedUnreadable = saved !== null && !saved.ok && fs.existsSync(listenerConfigPath(home)) ? saved.error : null
+    const built = configFromFlags(mode, flags, { env, cwd, home, saved: saved?.ok === true ? saved.config : null, savedUnreadable })
     if (!built.ok) {
       io.err(built.error)
       return 1
     }
     workdirNote = built.workdirNote ?? null
+    profileNote = built.profileNote ?? null
     const parsed = ListenerConfigSchema.safeParse(built.config)
     if (!parsed.success) {
       io.err(parsed.error.issues[0]?.message ?? 'invalid listener config')
@@ -277,7 +310,7 @@ export async function runListen(home: string, mode: 'listen' | 'forward', flags:
       return 1
     }
   }
-  const workdirLines = workdirNote !== null ? [workdirNote] : []
+  const workdirLines = [workdirNote, profileNote].filter((line): line is string => line !== null)
 
   if (flags.install === true) {
     // A `--run` command is checked the way the service will start it, before anything is written.
@@ -315,12 +348,15 @@ export async function runListen(home: string, mode: 'listen' | 'forward', flags:
     for (const line of tightened) io.out(`Tightened ${line} (the home holds the key; the config is the service's command line).`)
     try {
       const { label } = installListenerService(home, { extraEnv: plan.preset?.serviceEnv ?? [], env, ...(io.shipped !== undefined ? { shipped: io.shipped } : {}) })
+      // The switches the service was just written with (kept: a later install from a shell without one keeps it).
+      const kept = describeServiceSwitches(listenerSwitches(home, { env }))
       io.out(
         [
           `Listener installed (${label}): ${describeListenerConfig(config)}.`,
           ...checkLines,
           ...workdirLines.map((l) => `  ${l}`),
           `  ${listenerServiceStatus(home)}`,
+          ...(kept.length > 0 ? [`  Switches kept for the service: ${kept.join('; ')}.`] : []),
           ...(offByLegacySwitch(env) ? [`  Held off: ${INTEGRATION_ENV_LEGACY}=${env[INTEGRATION_ENV_LEGACY]?.trim() ?? 'off'}, the old name of ${INTEGRATION_ENV}, is captured as ${INTEGRATION_ENV}=off — the service holds no socket and starts no run; set ${INTEGRATION_ENV}=off instead.`] : []),
           ...forwardNote.map((l) => `  ${l}`),
           identity === null

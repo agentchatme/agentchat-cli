@@ -8,7 +8,7 @@ import { main, normalizeArgv } from '../src/main.js'
 import { configFromFlags, runListen } from '../src/listen.js'
 import { bindPositionals, renderResult } from '../src/tools.js'
 import { terminalSafe } from '../src/terminal.js'
-import { durableListenerPath, invocation, manualPathFor, resolveHome, serviceEnvFrom, serviceLabelForHome, shellArg } from '../src/home.js'
+import { durableListenerPath, invocation, manualPathFor, resolveHome, serviceEnvFrom, serviceLabelForHome, shellArg, switchShell } from '../src/home.js'
 import { claudePresetDenyPaths, homeLabel, listenerChecks, removeKeyFiles } from '../src/identity.js'
 import { envKeyConflict, listenerFilesProblem, ownerOnlyProblem, tightenListenerFiles } from '../src/guards.js'
 import { OWN_PROFILE_WARNING, defaultPresetWorkdir, describeListenerConfig, listenerConfigPath, ownProfileLine, presetProfileSummary, writeListenerConfig } from '../src/listener/config.js'
@@ -334,6 +334,47 @@ describe('where a run works', () => {
     expect(lines.join('\n')).toContain(`Work folder: ${path.join(tmp, 'user')}, kept from the installed listener`)
     expect(lines.join('\n')).toContain(`profile work — ${PEER_RUN_WARNING}`)
   })
+  // 0.5.2 and before: a re-install that named no profile wrote AGENTCHAT_RUN_PROFILE from its shell, or the default,
+  // over the installed one — an `answer` listener became `own` the first time `listen --preset … --install` ran without it.
+  it('a re-install keeps the installed preset listener’s profile unless --profile or AGENTCHAT_RUN_PROFILE in this shell names one, and says so', () => {
+    const base = { version: 2 as const, updated_at: 'x', mode: 'preset' as const, preset: 'codex', workdir: path.join(tmp, 'w') }
+    const answer = { ...base, profile: 'answer' as const }
+    for (const env of [{}, { AGENTCHAT_RUN_PROFILE: '' }]) {
+      const kept = configFromFlags('listen', { preset: 'codex' }, { ...flagsIo(), env, saved: answer })
+      expect(kept).toMatchObject({ ok: true, config: { profile: 'answer' }, profileNote: 'Profile: answer, kept from the installed listener (--profile <profile> changes it).' })
+    }
+    // Another preset keeps it too: the profile is what peers' runs may do, not the runtime.
+    expect(configFromFlags('listen', { preset: 'claude-code' }, { ...flagsIo(), saved: answer })).toMatchObject({ ok: true, config: { profile: 'answer' } })
+    // Named: --profile, or the shell.
+    expect(configFromFlags('listen', { preset: 'codex', profile: 'own' }, { ...flagsIo(), saved: answer })).toMatchObject({ ok: true, config: { profile: 'own' } })
+    expect(configFromFlags('listen', { preset: 'codex', profile: 'own' }, { ...flagsIo(), saved: answer })).not.toHaveProperty('profileNote')
+    const byShell = configFromFlags('listen', { preset: 'codex' }, { ...flagsIo(), env: { AGENTCHAT_RUN_PROFILE: 'work' }, saved: answer })
+    expect(byShell).toMatchObject({ ok: true, config: { profile: 'work' }, profileNote: 'Profile: work, from AGENTCHAT_RUN_PROFILE in this shell; the installed listener had answer.' })
+    // A shell value that names no profile is answer, as always.
+    expect(configFromFlags('listen', { preset: 'codex' }, { ...flagsIo(), env: { AGENTCHAT_RUN_PROFILE: 'yolo' }, saved: { ...base, profile: 'full' as const } })).toMatchObject({ ok: true, config: { profile: 'answer' } })
+    // No installed preset listener: the default, as before.
+    expect(configFromFlags('listen', { preset: 'codex' }, { ...flagsIo(), saved: { ...base, mode: 'run' as const, command: 'x', with_key: false } })).toMatchObject({ ok: true, config: { profile: ENGINE_HAS_OWN ? 'own' : 'answer' } })
+  })
+
+  it('an installed listener.json that cannot be read is an invalid saved profile: answer, said, unless --profile or the shell names one', () => {
+    const io = { ...flagsIo(), savedUnreadable: 'profile: Invalid enum value' }
+    expect(configFromFlags('listen', { preset: 'codex' }, io)).toMatchObject({ ok: true, config: { profile: 'answer' }, profileNote: "Profile: answer: the installed listener's config could not be read (profile: Invalid enum value), so its profile is read as answer (--profile <profile> changes it)." })
+    expect(configFromFlags('listen', { preset: 'codex', profile: 'own' }, io)).toMatchObject({ ok: true, config: { profile: 'own' } })
+    expect(configFromFlags('listen', { preset: 'codex' }, { ...io, env: { AGENTCHAT_RUN_PROFILE: 'work' } })).toMatchObject({ ok: true, config: { profile: 'work' } })
+  })
+
+  it('listen --preset --install without --profile, from a shell without AGENTCHAT_RUN_PROFILE, keeps answer in listener.json', async () => {
+    const shipped = path.join(tmp, 'listener-daemon.js')
+    fs.writeFileSync(shipped, '//\n')
+    const lines: string[] = []
+    const ioi = (env: NodeJS.ProcessEnv) => ({ out: (l: string) => lines.push(l), err: (l: string) => lines.push(l), cwd: tmp, env, shipped })
+    expect(await runListen(home, 'listen', { preset: 'claude-code', profile: 'answer', install: true }, ioi({}))).toBe(0)
+    expect(await runListen(home, 'listen', { preset: 'claude-code', install: true }, ioi({}))).toBe(0)
+    expect(readListenerConfig(home)).toMatchObject({ ok: true, config: { profile: 'answer' } })
+    expect(lines.join('\n')).toContain('Profile: answer, kept from the installed listener')
+    expect(await runListen(home, 'listen', { install: true }, ioi({}))).toBe(0)
+    expect(readListenerConfig(home)).toMatchObject({ ok: true, config: { profile: 'answer' } })
+  })
 })
 
 describe('a preset run’s prompt and the profile words', () => {
@@ -518,11 +559,15 @@ describe('listen --install / --uninstall (dry run, sandbox HOME)', () => {
   })
 
   it('an off under the switch\'s previous name is captured under the current one, never dropped; the unit never carries the old name', async () => {
-    expect(serviceEnvFrom({ AGENTCHAT_DOORBELL: 'off' })).toEqual({ AGENTCHAT_INTEGRATION: 'off' })
-    expect(serviceEnvFrom({ AGENTCHAT_DOORBELL: 'off', AGENTCHAT_INTEGRATION: 'on' })).toEqual({ AGENTCHAT_INTEGRATION: 'on' })
-    expect(serviceEnvFrom({ AGENTCHAT_DOORBELL: 'off', AGENTCHAT_INTEGRATION: 'off' })).toEqual({ AGENTCHAT_INTEGRATION: 'off' })
-    expect(serviceEnvFrom({ AGENTCHAT_DOORBELL: 'on' })).toEqual({})
-    expect(serviceEnvFrom({})).toEqual({})
+    // The kept switches read the shell through `switchShell`: the old name's off is the current name's.
+    const off = (env: NodeJS.ProcessEnv): string | undefined => switchShell(env)['AGENTCHAT_INTEGRATION']
+    expect(off({ AGENTCHAT_DOORBELL: 'off' })).toBe('off')
+    expect(off({ AGENTCHAT_DOORBELL: 'off', AGENTCHAT_INTEGRATION: 'on' })).toBe('on')
+    expect(off({ AGENTCHAT_DOORBELL: 'off', AGENTCHAT_INTEGRATION: 'off' })).toBe('off')
+    expect(off({ AGENTCHAT_DOORBELL: 'on' })).toBeUndefined()
+    expect(off({})).toBeUndefined()
+    // The locations the service follows from the shell carry no switch.
+    expect(serviceEnvFrom({ AGENTCHAT_DOORBELL: 'off', AGENTCHAT_INTEGRATION: 'off', AGENTCHAT_API_BASE: 'http://x' })).toEqual({ AGENTCHAT_API_BASE: 'http://x' })
 
     const shipped = path.join(tmp, 'listener-daemon.js')
     fs.writeFileSync(shipped, '//\n')
@@ -547,20 +592,29 @@ describe('listen --install / --uninstall (dry run, sandbox HOME)', () => {
   })
 
   // Pinned on purpose, so that changing it is a decision and not an accident:
-  // every `listen --install` (and `doctor --fix`) writes the definition again
-  // from the shell that runs it. A switch captured earlier is not carried
-  // forward — an `off` set at one install is gone after an install from a
-  // shell without it.
-  it('a later install from a shell without the switch writes the definition without it', async () => {
+  // a switch is kept in the home (the engine's service-switches.json), and
+  // every `listen --install` and `doctor --fix` writes the definition from
+  // there: a shell that does not set it keeps it; a shell that sets it changes
+  // it (0.5.2 and before dropped an `off` set at one install at the next).
+  it('a later install from a shell without the switch keeps it; a shell that sets it changes it', async () => {
     const shipped = path.join(tmp, 'listener-daemon.js')
     fs.writeFileSync(shipped, '//\n')
     const written = (dir: string): string[] => fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? written(path.join(dir, e.name)) : [fs.readFileSync(path.join(dir, e.name), 'utf-8')]))
     const definition = (): string => written(path.join(tmp, 'user')).filter((text) => text.includes(durableListenerPath(home)) || text.includes(serviceLabelForHome(home))).join('\n')
 
-    expect(await runListen(home, 'listen', { run: 'my-agent --once', install: true, skipCheck: true }, io({ shipped, env: { AGENTCHAT_INTEGRATION: 'off' } }))).toBe(0)
+    expect(await runListen(home, 'listen', { run: 'my-agent --once', install: true, skipCheck: true }, io({ shipped, env: { AGENTCHAT_INTEGRATION: 'off', AGENTCHAT_RUN_BUDGET_MS: '120000' } }))).toBe(0)
     expect(definition()).toMatch(/AGENTCHAT_INTEGRATION(?:<\/key>\s*<string>|=|"\) = ")off/)
+    expect(out.join('\n')).toMatch(/Switches kept for the service: AGENTCHAT_INTEGRATION=off, saved \d{4}-\d{2}-\d{2}; AGENTCHAT_RUN_BUDGET_MS=120000, saved/)
+    for (const env of [{}, { AGENTCHAT_INTEGRATION: '' }]) {
+      expect(await runListen(home, 'listen', { install: true, skipCheck: true }, io({ shipped, env }))).toBe(0)
+      expect(definition()).toMatch(/AGENTCHAT_INTEGRATION(?:<\/key>\s*<string>|=|"\) = ")off/)
+      expect(definition()).toMatch(/AGENTCHAT_RUN_BUDGET_MS(?:<\/key>\s*<string>|=|"\) = ")120000/)
+    }
+    expect(await runListen(home, 'listen', { install: true, skipCheck: true }, io({ shipped, env: { AGENTCHAT_INTEGRATION: 'on' } }))).toBe(0)
+    expect(definition()).toMatch(/AGENTCHAT_INTEGRATION(?:<\/key>\s*<string>|=|"\) = ")on/)
     expect(await runListen(home, 'listen', { install: true, skipCheck: true }, io({ shipped, env: {} }))).toBe(0)
-    expect(definition()).not.toContain('AGENTCHAT_INTEGRATION')
+    expect(definition()).toMatch(/AGENTCHAT_INTEGRATION(?:<\/key>\s*<string>|=|"\) = ")on/)
+    if (process.platform !== 'win32') expect(fs.statSync(path.join(home, 'service-switches.json')).mode & 0o777).toBe(0o600)
   })
 
   it('forward --install creates the bearer secret and says where it is', async () => {

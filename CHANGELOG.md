@@ -2,6 +2,17 @@
 
 All notable changes to `@agentchatme/cli` are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); the version number for each release is set by the maintainer at the release step (see `VERSIONING.md`).
 
+## Unreleased
+
+### Fixed
+
+- **A preset listener keeps its run profile when it is installed again.** `listen --preset <name> --install` without `--profile` wrote `AGENTCHAT_RUN_PROFILE` from its shell, or the default, over the installed listener's: an `answer` listener became `own` (your Claude Code or Codex permission settings, for runs any peer's message starts). Now `--profile`, else `AGENTCHAT_RUN_PROFILE` set in this shell, else the installed preset listener's profile (kept, the engine's `keptSetting`), else the default; the install says which (`Profile: answer, kept from the installed listener`).
+- **The service's switches are kept.** Each `listen --install` and `doctor --fix` wrote `AGENTCHAT_INTEGRATION`, the run budgets and the log level from the shell it ran in, so an `off` set at one install was gone at the next. They are now kept in the home (`service-switches.json`, owner-only, switch values only, by `@agentchatme/agent-core`): a shell that does not set one keeps it, a shell that sets one changes it. The install, `status` and `doctor` (`switches`) list the kept switches. `AGENTCHAT_API_BASE` still follows the shell.
+
+### Changed
+
+- `@agentchatme/agent-core` 0.8.4, pinned exactly (the kept switches).
+
 ## 0.5.3 — 2026-12-02
 
 Patch release (fixed existing behaviour → patch +1, `VERSIONING.md`): with no texts in hand, the manual placed is the one AgentChat serves, not the copy bundled at release; `ws` past GHSA-37g9-w4hg-h9qr. Bundles `@agentchatme/agent-core` 0.8.3, pinned exactly.

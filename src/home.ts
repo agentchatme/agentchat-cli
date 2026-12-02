@@ -97,17 +97,23 @@ export function shippedListenerPath(): string {
 }
 
 /**
- * Env the service must see: a launchd/systemd service does not inherit the
- * login shell (PATH is captured by the service plumbing). Only switches and
- * locations — never a key: the key stays in `credentials`.
+ * The listener's switches. A launchd/systemd service does not inherit the
+ * login shell, so they are written into the service definition — from the
+ * engine's kept switches (`service-switches.json` in the home), never straight
+ * from the shell: a value the shell running `listen --install` or
+ * `doctor --fix` sets is an explicit change and is saved; a shell that does
+ * not set one keeps what is saved. Switches only, never a key: the key stays
+ * in `credentials`. A preset's run profile is not here: `listener.json` holds it.
  */
-export const SERVICE_ENV_KEYS = [
-  'AGENTCHAT_API_BASE',
-  'AGENTCHAT_INTEGRATION',
+export const LISTENER_SWITCHES: readonly string[] = [
+  INTEGRATION_ENV,
   'AGENTCHAT_RUN_BUDGET_MS',
   'AGENTCHAT_RUN_MAX_BUDGET_USD',
   'AGENTCHAT_LOG_LEVEL',
-] as const
+]
+
+/** Locations the service follows from the shell that installs it (never kept: they say where, not what). */
+const SERVICE_LOCATION_KEYS = ['AGENTCHAT_API_BASE'] as const
 
 /**
  * True when only the switch's previous name holds the listener off (a legacy
@@ -121,18 +127,25 @@ export function offByLegacySwitch(env: NodeJS.ProcessEnv = process.env): boolean
 }
 
 /**
- * The switches above plus `extra` (a preset's own: where its runtime keeps its
- * config). An operator's `off` under the switch's previous name is captured
- * under the current one: never dropped (an installed service would run while a
- * foreground `listen` in the same shell stays off), and the unit never carries
- * the old name.
+ * The shell as the kept switches read it: an operator's `off` under the
+ * switch's previous name is read as the current one — never dropped (an
+ * installed service would run while a foreground `listen` in the same shell
+ * stays off), and the unit never carries the old name.
+ */
+export function switchShell(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  return offByLegacySwitch(env) ? { ...env, [INTEGRATION_ENV]: 'off' } : env
+}
+
+/**
+ * The locations the service follows from this shell (`AGENTCHAT_API_BASE`)
+ * plus `extra` (a preset's own: where its runtime keeps its config). The
+ * switches are not here: `LISTENER_SWITCHES`, kept by the engine.
  */
 export function serviceEnvFrom(env: NodeJS.ProcessEnv = process.env, extra: readonly string[] = []): Record<string, string> {
   const out: Record<string, string> = {}
-  for (const key of [...SERVICE_ENV_KEYS, ...extra]) {
+  for (const key of [...SERVICE_LOCATION_KEYS, ...extra]) {
     const value = env[key]?.trim()
     if (value !== undefined && value.length > 0) out[key] = value
   }
-  if (offByLegacySwitch(env)) out[INTEGRATION_ENV] = 'off'
   return out
 }
