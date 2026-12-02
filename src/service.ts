@@ -1,8 +1,8 @@
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 import { VERSION } from './version.js'
-import { alwaysOnWanted, atomicCopyFile, clearAlwaysOnInstalledVersion, clearAlwaysOnOptOut, clearAlwaysOnWanted, installService, markAlwaysOnInstalledVersion, markAlwaysOnWanted, readAlwaysOnInstalledVersion, serviceDefinitionCurrent, serviceEnvironment, serviceStatus, uninstallService, clearIntegrationStatus, type ServiceEnvironment } from '@agentchatme/agent-core'
-import { durableListenerPath, LISTENER_LOG_LEVEL, LISTENER_LOG_LEVEL_ENV, serviceEnvFrom, serviceLabelForHome, shippedListenerPath } from './home.js'
+import { alwaysOnWanted, atomicCopyFile, clearAlwaysOnInstalledVersion, clearAlwaysOnOptOut, clearAlwaysOnWanted, installService, markAlwaysOnInstalledVersion, markAlwaysOnWanted, readAlwaysOnInstalledVersion, serviceDefinitionCurrent, serviceEnvironment, serviceStatus, serviceSwitches, uninstallService, clearIntegrationStatus, type ServiceEnvironment, type ServiceSwitches } from '@agentchatme/agent-core'
+import { durableListenerPath, LISTENER_LOG_LEVEL, LISTENER_LOG_LEVEL_ENV, LISTENER_SWITCHES, serviceEnvFrom, serviceLabelForHome, shippedListenerPath, switchShell } from './home.js'
 import { forwardSecretPath } from './listener/forward.js'
 
 // ─── The listener as a background service ───────────────────────────────────
@@ -12,7 +12,9 @@ import { forwardSecretPath } from './listener/forward.js'
 // home. The service runs a DURABLE copy of the listener bundle (an npx cache
 // is disposable) as `node <copy> --home <home>`, and the copy reads what to
 // run from `<home>/listener.json`. Nothing about the command is in the
-// service definition, and no key: the key stays in `credentials`.
+// service definition, and no key: the key stays in `credentials`. The
+// switches it carries are the engine's kept ones (`LISTENER_SWITCHES`): a
+// re-install from a shell that does not set one keeps it.
 // `AGENTCHAT_SERVICE_DRY_RUN=1` writes the definition and registers nothing.
 
 export interface ListenerServiceOptions {
@@ -24,12 +26,25 @@ export interface ListenerServiceOptions {
 }
 
 function serviceOpts(home: string, options: ListenerServiceOptions) {
+  const env = options.env ?? process.env
   return {
     label: serviceLabelForHome(home),
     home,
     entry: durableListenerPath(home),
-    env: serviceEnvFrom(options.env ?? process.env, options.extraEnv ?? []),
+    env: serviceEnvFrom(env, options.extraEnv ?? []),
+    switches: { names: LISTENER_SWITCHES, from: switchShell(env) },
   }
+}
+
+/**
+ * The listener's switches as an install from this shell would write them (the
+ * engine's kept switches: set here, else saved, else what the installed
+ * service carried, else the default), each with where it comes from. Reads only.
+ */
+export function listenerSwitches(home: string, options: ListenerServiceOptions = {}): ServiceSwitches {
+  const switches = serviceSwitches(serviceOpts(home, options))
+  if (switches === null) throw new Error('the service keeps no switches')
+  return switches
 }
 
 /**
@@ -72,7 +87,8 @@ export function installListenerService(home: string, options: ListenerServiceOpt
  */
 export function uninstallListenerService(home: string): { label: string } {
   const label = serviceLabelForHome(home)
-  uninstallService({ label, home })
+  // The definition about to go may be the only record of a switch an earlier release captured: the engine keeps it first.
+  uninstallService({ label, home, switches: { names: LISTENER_SWITCHES } })
   clearAlwaysOnWanted(home)
   clearAlwaysOnInstalledVersion(home)
   for (const target of [path.dirname(durableListenerPath(home)), path.join(home, 'presets'), forwardSecretPath(home)]) {

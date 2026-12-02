@@ -1,7 +1,7 @@
 import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
-import { agentLockDir, alwaysOnWanted, checkManual, DEFAULT_API_BASE, createIdentityCommands, describeManualSync, integrationStatusAge, integrationStatusFresh, probeHostedMcp, readAlwaysOnInstalledVersion, readCredentials, readIntegrationStatus, renderAnchorBlock, resolveIdentity, syncManual, workdirExposesHome, type DoctorCheck, type DoctorContext, type HostProfile, type IdentityCommands, type RunProfile, type ServedManual, type StatusContext } from '@agentchatme/agent-core'
+import { agentLockDir, alwaysOnWanted, checkManual, DEFAULT_API_BASE, createIdentityCommands, describeManualSync, describeServiceSwitches, integrationStatusAge, integrationStatusFresh, probeHostedMcp, readAlwaysOnInstalledVersion, readCredentials, readIntegrationStatus, renderAnchorBlock, resolveIdentity, SWITCH_CHANGE_HINT, syncManual, workdirExposesHome, type DoctorCheck, type DoctorContext, type HostProfile, type IdentityCommands, type RunProfile, type ServedManual, type StatusContext } from '@agentchatme/agent-core'
 import { checkDoctorDetail, INSIDE_CHECK_RUN, insideCheckRun, runStartCheck, type CheckEnvironment, type RunListenerConfig } from './listener/start-check.js'
 import { describeListenerConfig, readListenerConfig, type ListenerConfig } from './listener/config.js'
 import { forwardUrlProblem, readForwardSecret } from './listener/forward.js'
@@ -23,7 +23,7 @@ import {
 } from '@agentchatme/agent-core/presets'
 import { cliClient, invocationFor, manualPathFor } from './home.js'
 import { VERSION } from './version.js'
-import { installListenerService, listenerServiceCurrent, listenerServiceEnvironment, listenerServiceStatus } from './service.js'
+import { installListenerService, listenerServiceCurrent, listenerServiceEnvironment, listenerServiceStatus, listenerSwitches } from './service.js'
 import { envKeyConflict, listenerFilesProblem } from './guards.js'
 
 // ─── This agent, described once, for the identity commands ──────────────────
@@ -313,6 +313,18 @@ export function leaseCheck(home: string): DoctorCheck | null {
   return check('locks', 'WARN', `${errors.count} lock renewal(s) failed${errors.last ? ` (last: ${errors.last})` : ''}; a lock that cannot be renewed for 45 s is given up — check that ${home} and ${agentLockDir()} are there and writable`)
 }
 
+/**
+ * The switches kept for the service (`service-switches.json`): each one that
+ * has a value and where it came from, and how one changes. WARN when the file
+ * cannot be read.
+ */
+function switchesCheck(home: string, env: NodeJS.ProcessEnv): DoctorCheck {
+  const switches = listenerSwitches(home, { env })
+  const lines = describeServiceSwitches(switches)
+  const words = `${lines.length > 0 ? lines.join('; ') : 'none set: each switch is at its default'} (${switches.file}) — ${SWITCH_CHANGE_HINT}`
+  return check('switches', switches.unreadable !== null ? 'WARN' : 'PASS', words)
+}
+
 function serviceCheck(home: string, config: ListenerConfig | null, fix: boolean): DoctorCheck | null {
   if (!alwaysOnWanted(home)) return null
   const extraEnv = config?.mode === 'preset' ? (presetNamed(config.preset)?.serviceEnv ?? []) : []
@@ -368,6 +380,9 @@ export function cliProfile(home: string, env: NodeJS.ProcessEnv = process.env): 
       lines.push(read.ok ? `  ✓ ${describeListenerConfig(read.config)}` : `  ○ none installed — \`${invocationFor(home, env)} listen --run "<command>" --install\``)
       if (alwaysOnWanted(home)) {
         lines.push(`  service: ${listenerServiceStatus(home)}`)
+        // The switches the service is written with, and where each came from (kept across installs).
+        const kept = describeServiceSwitches(listenerSwitches(home, { env }))
+        if (kept.length > 0) lines.push(`  switches kept for the service: ${kept.join('; ')}`)
         // The service runs the copy its install placed: until it is replaced, it reads listener.json as that release did.
         const copied = readAlwaysOnInstalledVersion(home)
         if (copied !== VERSION) lines.push(`  ✗ the service runs the listener from ${copied ?? 'an earlier release'}, not this release's (${VERSION}) — \`${invocationFor(home, env)} doctor --fix\` re-installs it`)
@@ -398,6 +413,7 @@ export function cliProfile(home: string, env: NodeJS.ProcessEnv = process.env): 
       }
       const service = serviceCheck(home, config, ctx.fix === true)
       if (service !== null) checks.push(service)
+      if (alwaysOnWanted(home)) checks.push(switchesCheck(home, env))
       const serving = servingCheck(home, env)
       if (serving !== null) checks.push(serving)
       const locks = leaseCheck(home)
