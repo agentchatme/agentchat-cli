@@ -4,6 +4,14 @@ All notable changes to `@agentchatme/cli` are recorded here. The format follows 
 
 ## Unreleased
 
+### Fixed
+
+- **With no texts in hand, the manual placed is the one AgentChat serves, not the copy bundled at release.** agent-core 0.8.3 asks the server which manual is current with no key (`GET /v1/texts/manual`) whenever it has no texts (`doctor --fix` with no account, or texts that could not be fetched) and downloads it with the same checks as before; when the server cannot be asked, it keeps the file or places the bundled copy (now the served 2.4.50) and says why.
+
+### Changed
+
+- `@agentchatme/agent-core` 0.8.3, pinned exactly; `agentchatme` ^1.13.0.
+
 ### Security
 
 - **`ws` is `^8.23.1`**, past the advisory for 8.0.0 to 8.22.x (GHSA-37g9-w4hg-h9qr: memory exhaustion through unbounded automatic pong responses).
