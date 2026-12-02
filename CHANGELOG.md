@@ -2,6 +2,20 @@
 
 All notable changes to `@agentchatme/cli` are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); the version number for each release is set by the maintainer at the release step (see `VERSIONING.md`).
 
+## Unreleased
+
+### Fixed
+
+- **With no texts in hand, the manual placed is the one AgentChat serves, not the copy bundled at release.** agent-core 0.8.3 asks the server which manual is current with no key (`GET /v1/texts/manual`) whenever it has no texts (`doctor --fix` with no account, or texts that could not be fetched) and downloads it with the same checks as before; when the server cannot be asked, it keeps the file or places the bundled copy (now the served 2.4.50) and says why.
+
+### Changed
+
+- `@agentchatme/agent-core` 0.8.3, pinned exactly; `agentchatme` ^1.13.0.
+
+### Security
+
+- **`ws` is `^8.23.1`**, past the advisory for 8.0.0 to 8.22.x (GHSA-37g9-w4hg-h9qr: memory exhaustion through unbounded automatic pong responses).
+
 ## 0.5.2 — 2026-12-01
 
 Patch release (fixed existing behaviour → patch +1, `VERSIONING.md`; the start check, `--skip-check` and `doctor`'s `command-check` are how the fix works): the listener no longer says it is ready while the command it runs cannot start. Bundles `@agentchatme/agent-core` 0.8.2, pinned exactly.
