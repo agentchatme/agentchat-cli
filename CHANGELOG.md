@@ -19,7 +19,8 @@ Minor release (rebuilt default behaviour → minor +1, `VERSIONING.md`): a `--pr
 - **`status` shows what a running listener actually does.** A listener an earlier release started reads `listener.json` as that release did until it restarts; `status` no longer puts a ✓ on this release's reading then, but says the profile and folder the running listener reports, with `listen --install` to switch.
 - **One description of what a preset run may do**: `listen`, `status` and `doctor` use the preset's own words (`Preset.describeProfile`), the same the runner writes into the listener's status. A Codex `answer` run says it has no file tool (it said "reads inside the run's work folder"); a Codex `full` run says "Codex's bypass mode (no sandbox, no approvals)".
 - **The removal of the former `<home>-workdir` is said** by `listen` and the listener's log, as the integrations say theirs.
-- **The preset's notes file says where the person's projects are recorded in neutral facts.** The CLI places no session-start hook (nothing in `~/.claude` or `~/.codex`), so its notes file never mentions the integrations' `## For my person` section.
+- **The preset's notes file says where the person's projects are recorded in neutral facts, and that a run's final output is not shown to anyone.** The CLI places no session-start hook (nothing in `~/.claude` or `~/.codex`), so its notes file never mentions the integrations' `## For my person` section.
+- **`doctor --fix` replaces the listener's durable copy when it differs from this install's bundle**, not only when the version does (a lab or rc rebuild under the same version).
 - `@agentchatme/agent-core` 0.9.0, pinned exactly. `pnpm-lock.yaml` moves to it once 0.9.0 is on npm.
 
 ### Fixed

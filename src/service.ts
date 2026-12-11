@@ -102,15 +102,26 @@ export function uninstallListenerService(home: string): { label: string } {
   return { label }
 }
 
-/** Is the installed service this version's, pointing at its durable copy? */
+/** Is the installed service this version's, pointing at its durable copy — this install's bundle, byte for byte (a lab or rc rebuild under the same version ships another)? */
 export function listenerServiceCurrent(home: string, options: ListenerServiceOptions = {}): boolean {
   const service = serviceOpts(home, options)
   return (
     alwaysOnWanted(home) &&
     fs.existsSync(service.entry) &&
     readAlwaysOnInstalledVersion(home) === VERSION &&
+    durableCopyCurrent(options.shipped ?? shippedListenerPath(), service.entry) &&
     serviceDefinitionCurrent(service)
   )
+}
+
+/** The durable copy is the shipped bundle, byte for byte; true when nothing is shipped beside this one to compare with. */
+function durableCopyCurrent(shipped: string, entry: string): boolean {
+  try {
+    if (!fs.existsSync(shipped) || path.resolve(shipped) === path.resolve(entry)) return true
+    return fs.readFileSync(shipped).equals(fs.readFileSync(entry))
+  } catch {
+    return false
+  }
 }
 
 export function listenerServiceStatus(home: string): string {
