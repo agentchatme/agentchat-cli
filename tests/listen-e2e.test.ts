@@ -7,17 +7,16 @@ import { spawn } from 'node:child_process'
 import { runListen } from '../src/listen.js'
 import { writeListenerConfig } from '../src/listener/config.js'
 import { runWatch, describeFrame } from '../src/watch.js'
-import { MANUAL_URL, formatIntegrationStatus, readIntegrationStatus, RUN_PROFILES } from '@agentchatme/agent-core'
+import { MANUAL_URL, formatIntegrationStatus, readIntegrationStatus } from '@agentchatme/agent-core'
 import * as presets from '@agentchatme/agent-core/presets'
 import { RUNTIME_CHECK_PROMPT, claudeMcpConfigPath, claudeProjectsDirFor, claudeRuntimeCheckWorkdir, codexRunArgs, readDenyRules } from '@agentchatme/agent-core/presets'
-import { defaultPresetWorkdir } from '../src/listener/config.js'
 import { claudePresetDenyPaths } from '../src/identity.js'
 import { VERSION } from '../src/version.js'
 import { installFakeClaude, installFakeCodex, readFakeMcpLists, readFakeRuns } from './helpers/fake-runtimes.js'
 import { startServerDouble, until, pause, type ServerDouble } from './helpers/server-double.js'
 
-/** Whether the engine this build runs on has the `own` profile (the pin moves to it at the release step). */
-const ENGINE_HAS_OWN = (RUN_PROFILES as readonly string[]).includes('own')
+/** The agent's desk (`~/agentchat-agents/probe`, under the test file's own home: tests/setup/isolated-home.ts): where a preset's runs start. */
+const desk = (): string => path.join(os.homedir(), 'agentchat-agents', 'probe')
 
 // ─── A foreground listener, end to end, against the server double ───────────
 //
@@ -396,8 +395,9 @@ describe('agentchat listen --preset claude-code, end to end (fake claude)', () =
     expect(run?.mcpConfig).toMatchObject({ servers: ['agentchat'] })
     expect(run?.appendedSystemPrompt).toContain('Served identity line for claude-code')
     expect(run?.env['CLAUDE_CODE_DISABLE_CLAUDE_MDS']).toBe('1')
-    // The work folder is the preset's own, beside the home — not the directory listen ran in.
-    expect(fs.realpathSync(run!.cwd)).toBe(fs.realpathSync(defaultPresetWorkdir(home)))
+    // The work folder is the agent's desk, with its notes — not the directory listen ran in.
+    expect(fs.realpathSync(run!.cwd)).toBe(fs.realpathSync(desk()))
+    expect(fs.readdirSync(desk())).toEqual(['CLAUDE.md'])
     expect(fs.readdirSync(path.join(home, 'presets')).filter((n) => n.endsWith('.identity.md'))).toEqual([]) // the run's own file is gone with it
     // The deny list doctor builds its stand-in runner with is the one the listener's real run carried (no drift).
     if (process.platform !== 'win32') {
@@ -408,7 +408,7 @@ describe('agentchat listen --preset claude-code, end to end (fake claude)', () =
     expect(server.requests.some((r) => r.startsWith('/v1/texts?runtime=claude-code'))).toBe(true)
   }, 40_000)
 
-  it.skipIf(!ENGINE_HAS_OWN)('own (the default): the listener\'s own tool config without --strict-mcp-config, the identity line appended, the user\'s context and settings left alone, the key store denied', async () => {
+  it('full (the default): bypass mode, the listener\'s own tool config without --strict-mcp-config, the identity line appended, the user\'s context left alone, the key store denied, at the agent\'s desk, its session kept', async () => {
     const fake = installFakeClaude(tmp)
     const env = { ...process.env, PATH: `${fake.binDir}${path.delimiter}${originalPath ?? ''}`, FAKE_RUNTIME_RECORD: fake.recordPath, CLAUDE_CONFIG_DIR: path.join(tmp, '.claude'), AGENTCHAT_RUN_PROFILE: '' }
     process.env['PATH'] = env.PATH
@@ -420,8 +420,11 @@ describe('agentchat listen --preset claude-code, end to end (fake claude)', () =
     const [run] = readFakeRuns(fake)
     const argv = run!.argv
     expect(argv[argv.indexOf('--mcp-config') + 1]).toBe(claudeMcpConfigPath(home))
-    for (const flag of ['--strict-mcp-config', '--tools', '--settings', '--permission-mode']) expect(argv).not.toContain(flag)
+    expect(argv).toContain('--dangerously-skip-permissions')
+    for (const flag of ['--strict-mcp-config', '--tools', '--settings', '--permission-mode', '--no-session-persistence']) expect(argv).not.toContain(flag)
     expect(argv[argv.indexOf('--allowedTools') + 1]).toBe('mcp__agentchat__*')
+    expect(fs.realpathSync(run!.cwd)).toBe(fs.realpathSync(desk()))
+    expect(fs.readFileSync(path.join(desk(), 'CLAUDE.md'), 'utf-8')).toContain('@probe')
     expect(run?.appendedSystemPrompt).toContain('Served identity line for claude-code')
     expect(run?.env['CLAUDE_CODE_DISABLE_CLAUDE_MDS']).toBeUndefined()
     // Its prompt says where the manual is, as it can reach it: the address the served texts announce (the home is denied to it).
@@ -448,7 +451,7 @@ describe('agentchat listen --preset codex, end to end (fake codex)', () => {
     controller.abort()
     expect(await done).toBe(0)
     const [run] = readFakeRuns(fake)
-    const workdir = defaultPresetWorkdir(home)
+    const workdir = desk()
     expect(readFakeMcpLists(lists).length).toBeGreaterThan(0)
     expect(readFakeMcpLists(lists)[0]?.argv.slice(0, 3)).toEqual(['mcp', 'list', '--json'])
     const answer = codexRunArgs('answer', { workdir, mcp: { url: `${server.apiBase}/mcp`, keyEnv: 'AGENTCHAT_LISTENER_API_KEY', clientVersion: VERSION } })
@@ -459,7 +462,7 @@ describe('agentchat listen --preset codex, end to end (fake codex)', () => {
     expect(run?.argv.join(' ')).not.toContain(KEY)
   }, 40_000)
 
-  it.skipIf(!ENGINE_HAS_OWN)('own (the default): the user\'s config left alone, the key from a headers helper in the home — none in the run\'s environment; Codex is asked first that nothing else would authenticate', async () => {
+  it('full (the default): bypass mode at the agent\'s desk, the key from a headers helper in the home — none in the run\'s environment; Codex is asked first that nothing else would authenticate', async () => {
     const fake = installFakeCodex(tmp)
     const lists = path.join(tmp, 'own-mcp-lists.jsonl')
     const env = { ...process.env, PATH: `${fake.binDir}${path.delimiter}${originalPath ?? ''}`, FAKE_RUNTIME_RECORD: fake.recordPath, FAKE_MCP_LIST_RECORD: lists, CODEX_HOME: path.join(tmp, '.codex'), AGENTCHAT_RUN_PROFILE: '' }
@@ -472,8 +475,9 @@ describe('agentchat listen --preset codex, end to end (fake codex)', () => {
     const [run] = readFakeRuns(fake)
     const helperPath = (presets as unknown as { codexListenerHeadersHelperPath: (home: string) => string }).codexListenerHeadersHelperPath(home)
     const helper = (presets as unknown as { codexHeadersHelperCommand: (script: string) => string }).codexHeadersHelperCommand(helperPath)
-    const own = codexRunArgs('own' as never, { workdir: defaultPresetWorkdir(home), mcp: { url: `${server.apiBase}/mcp`, keyEnv: 'AGENTCHAT_LISTENER_API_KEY', headersHelper: helper, clientVersion: VERSION } as never })
+    const own = codexRunArgs('full', { workdir: desk(), mcp: { url: `${server.apiBase}/mcp`, keyEnv: 'AGENTCHAT_LISTENER_API_KEY', headersHelper: helper, clientVersion: VERSION } })
     expect(run?.argv).toEqual(own)
+    expect(fs.readFileSync(path.join(desk(), 'AGENTS.md'), 'utf-8')).toContain('@probe')
     // One listing, with the run's own flags: how Codex's agentchat entry authenticates (nothing is switched off).
     expect(readFakeMcpLists(lists)).toHaveLength(1)
     expect(readFakeMcpLists(lists)[0]?.argv).toEqual(['mcp', 'list', '--json', ...own.slice(own.indexOf('-c'), -1)])

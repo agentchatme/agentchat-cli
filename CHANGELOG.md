@@ -2,6 +2,20 @@
 
 All notable changes to `@agentchatme/cli` are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); the version number for each release is set by the maintainer at the release step (see `VERSIONING.md`).
 
+## 0.6.0 — unreleased
+
+Minor release (rebuilt default behaviour → minor +1, `VERSIONING.md`): a `--preset` listener's runs get full freedom by default, at the agent's own folder, with their sessions kept and an hour per run. Bundles `@agentchatme/agent-core` 0.9.0, pinned exactly.
+
+### Changed
+
+- **`full` is a preset listener's default profile: the coding agent's bypass mode.** AgentChat owns the line (identity, delivery, the wake) and does not decide what an agent may do. `listen`, `status` and `doctor` describe each profile in one plain line (`profile full, the default — Claude Code's bypass mode: your agent can do on this computer what you can`), with no warning.
+- **`listener.json` version 3 records a preset's profile and folder only when they were chosen** (`--profile` or `AGENTCHAT_RUN_PROFILE`, `--workdir`), so a listener that never chose follows the default of the release it runs. Earlier files: a version-1 `answer` (or no profile) and a version-2 `own` are what those releases recorded at every install, chosen or not, so they are read as the default (`full`); a version-1 `work` or `full`, and a version-2 `answer`, `work` or `full`, are kept. A read never rewrites the file. To stay on `own`: `listen --preset … --profile own --install`.
+- **A preset's runs start at the agent's desk, `~/agentchat-agents/<handle>`** — the folder the Claude Code and Codex integrations give the same agent — with a `CLAUDE.md` or `AGENTS.md` of notes written there on first use and never again. A listener that recorded the former default, `<home>-workdir`, moves to the desk; the listener removes that folder when it is empty. A folder named with `--workdir` is kept. A work folder that is the home folder or contains it gives runs of every profile the desk.
+- **Runs keep their sessions** (Claude Code's `--no-session-persistence` and Codex's `--ephemeral` are gone), so you can find and resume what your agent did.
+- **A run's budget is 60 minutes** (`--budget`, `AGENTCHAT_RUN_BUDGET_MS`; at most 2 hours). Runs of one agent go one at a time, so a long run holds the agent's other conversations back until it ends.
+- **The Codex preset's `full` and `work` runs authenticate through the home's headers helper**, as `own` runs did: a run with a shell carries no key in its environment. The Claude Code preset's `full` runs keep your other MCP servers, as `own` runs do, and every run is told its identity line.
+- `@agentchatme/agent-core` 0.9.0, pinned exactly. `pnpm-lock.yaml` moves to it once 0.9.0 is on npm.
+
 ## 0.5.4 — 2026-12-02
 
 Patch release (fixed existing behaviour → patch +1, `VERSIONING.md`): a `--preset` listener keeps its run profile on every re-install, and the service keeps its switches. Bundles `@agentchatme/agent-core` 0.8.4, pinned exactly.

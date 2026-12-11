@@ -11,23 +11,19 @@ import { terminalSafe } from '../src/terminal.js'
 import { durableListenerPath, invocation, manualPathFor, resolveHome, serviceEnvFrom, serviceLabelForHome, shellArg, switchShell } from '../src/home.js'
 import { claudePresetDenyPaths, homeLabel, listenerChecks, removeKeyFiles } from '../src/identity.js'
 import { envKeyConflict, listenerFilesProblem, ownerOnlyProblem, tightenListenerFiles } from '../src/guards.js'
-import { OWN_PROFILE_WARNING, defaultPresetWorkdir, describeListenerConfig, listenerConfigPath, ownProfileLine, presetProfileSummary, writeListenerConfig } from '../src/listener/config.js'
+import { describeListenerConfig, formerPresetWorkdir, listenerConfigPath, ownProfileLine, presetProfileSummary, writeListenerConfig } from '../src/listener/config.js'
 import { readListenerConfig } from '../src/listener/config.js'
 import { filePointer, presetPointer } from '../src/runners.js'
 import { VERSION } from '../src/version.js'
 import * as core from '@agentchatme/agent-core'
-import { alwaysOnWanted, manualPointer, MANUAL_URL, PEER_RUN_WARNING, resolveManualPointer, RUN_PROFILES, writeIntegrationStatus, type IntegrationStatus, type RunProfile } from '@agentchatme/agent-core'
+import { alwaysOnWanted, manualPointer, MANUAL_URL, resolveManualPointer, RUN_PROFILES, writeIntegrationStatus, type IntegrationStatus, type RunProfile } from '@agentchatme/agent-core'
 import { claudeMcpConfigPath, claudeCodePreset, codexPreset } from '@agentchatme/agent-core/presets'
 import { installFakeClaude, installFakeCodex } from './helpers/fake-runtimes.js'
 import { INBOX_TOOL, SEND_TOOL, startMcpDouble, type McpDouble } from './helpers/mcp-double.js'
 
-/**
- * Whether the engine this build runs on has the `own` profile. The pin moves to
- * that engine at the release step; until then the tests that need it skip,
- * and pass with the new engine linked in.
- */
-const ENGINE_HAS_OWN = (RUN_PROFILES as readonly string[]).includes('own')
-const OWN = 'own' as RunProfile
+const OWN: RunProfile = 'own'
+/** The agent's desk under the sandbox HOME, for the home's agent (`probe`). */
+const desk = (handle = 'probe'): string => path.join(tmp, 'user', 'agentchat-agents', handle)
 
 // ─── The `agentchat` CLI: its arguments, the tools through it, install ──────
 
@@ -91,7 +87,10 @@ describe('arguments', () => {
     const run = configFromFlags('listen', { run: 'my-agent --once', budget: '30' }, io)
     expect(run).toMatchObject({ ok: true, config: { mode: 'run', command: 'my-agent --once', workdir: tmp, budget_ms: 30_000, with_key: false } })
     expect(configFromFlags('listen', { preset: 'codex', profile: 'work', workdir: 'sub' }, io)).toMatchObject({ ok: true, config: { mode: 'preset', preset: 'codex', profile: 'work', workdir: path.join(tmp, 'sub') } })
-    expect(configFromFlags('listen', { preset: 'claude-code' }, { env: { AGENTCHAT_RUN_PROFILE: 'full' }, cwd: tmp, home })).toMatchObject({ ok: true, config: { profile: 'full' } })
+    expect(configFromFlags('listen', { preset: 'claude-code' }, { env: { AGENTCHAT_RUN_PROFILE: 'own' }, cwd: tmp, home })).toMatchObject({ ok: true, config: { profile: 'own' } })
+    // Nothing chosen: no profile and no folder recorded (the default, the agent's desk).
+    const plain = configFromFlags('listen', { preset: 'claude-code' }, io)
+    expect(plain.ok && plain.config.mode === 'preset' ? [plain.config.profile, plain.config.workdir] : 'refused').toEqual([undefined, undefined])
     expect(configFromFlags('forward', { to: 'http://localhost:9/w' }, io)).toMatchObject({ ok: true, config: { mode: 'forward', url: 'http://localhost:9/w' } })
 
     const refused = (built: ReturnType<typeof configFromFlags>): string => (built.ok ? 'accepted' : built.error)
@@ -103,7 +102,7 @@ describe('arguments', () => {
     expect(refused(configFromFlags('listen', { run: 'a', budget: '0' }, io))).toMatch(/seconds/)
     expect(refused(configFromFlags('forward', { to: 'http://example.com/x' }, io))).toMatch(/only to this machine/)
     expect(refused(configFromFlags('listen', { preset: 'codex', profile: 'all' }, io))).toBe(
-      `--profile is own, answer, work or full (own, the default: reply runs use your own Claude Code or Codex permission settings, with anything that would ask refused; answer: the AgentChat tools and reads inside the run's work folder only; work and full: ${PEER_RUN_WARNING})`,
+      "--profile is full, own, work or answer (full, the default: the coding agent's bypass mode, your agent can do on this computer what you can; own: your own Claude Code or Codex permission settings, with anything that would ask refused; work: the shell and edits in the work folder; answer: the AgentChat tools and reads inside the run's work folder only)",
     )
     expect(refused(configFromFlags('forward', {}, io))).toMatch(/Missing --to/)
   })
@@ -277,17 +276,18 @@ describe('pure helpers', () => {
 })
 
 describe('where a run works', () => {
-  // A preset's run is started by any peer's message: by default it gets a
-  // folder of its own beside the home, never the directory `listen` ran in.
+  // A preset's run starts at the agent's desk (`~/agentchat-agents/<handle>`),
+  // never the directory `listen` ran in; no folder is recorded for it.
   // `--run` keeps the directory it ran in (the owner's command, its relative
   // paths). An installed listener's folder is never changed without a line saying so.
   const flagsIo = () => ({ env: {}, cwd: tmp, home })
 
-  it('a preset, every profile: a folder of its own beside the home (never inside it: a Claude Code run is denied the home); --workdir names another', () => {
-    expect(defaultPresetWorkdir(home)).toBe(path.join(tmp, 'agentchat-home-workdir'))
-    expect(defaultPresetWorkdir(home + path.sep)).toBe(path.join(tmp, 'agentchat-home-workdir'))
-    for (const profile of ['answer', 'work', 'full']) {
-      expect(configFromFlags('listen', { preset: 'claude-code', profile }, flagsIo())).toMatchObject({ ok: true, config: { workdir: defaultPresetWorkdir(home) } })
+  it('a preset, every profile: no folder recorded (the agent\'s desk); --workdir names another', () => {
+    expect(formerPresetWorkdir(home)).toBe(path.join(tmp, 'agentchat-home-workdir'))
+    expect(formerPresetWorkdir(home + path.sep)).toBe(path.join(tmp, 'agentchat-home-workdir'))
+    for (const profile of ['answer', 'work', 'full', 'own']) {
+      const built = configFromFlags('listen', { preset: 'claude-code', profile }, flagsIo())
+      expect(built.ok && built.config.mode === 'preset' ? built.config.workdir : 'refused').toBeUndefined()
     }
     expect(configFromFlags('listen', { preset: 'codex', workdir: 'proj' }, flagsIo())).toMatchObject({ ok: true, config: { workdir: path.join(tmp, 'proj') } })
     expect(configFromFlags('listen', { run: 'my-agent' }, flagsIo())).toMatchObject({ ok: true, config: { workdir: tmp } })
@@ -302,8 +302,8 @@ describe('where a run works', () => {
 
     const savedRun = { ...base, mode: 'run' as const, command: 'x', with_key: false, workdir: path.join(tmp, 'project') }
     const moved = configFromFlags('listen', { preset: 'codex' }, { ...flagsIo(), saved: savedRun })
-    expect(moved).toMatchObject({ ok: true, config: { workdir: defaultPresetWorkdir(home) } })
-    expect(moved.ok && moved.workdirNote).toBe(`Work folder: ${defaultPresetWorkdir(home)}, a folder of its own for the preset's runs; the installed listener used ${path.join(tmp, 'project')} (--workdir ${path.join(tmp, 'project')} keeps that).`)
+    expect(moved.ok && moved.config.mode === 'preset' ? moved.config.workdir : 'refused').toBeUndefined()
+    expect(moved.ok && moved.workdirNote).toBe(`Work folder: this agent's own folder (~/agentchat-agents/<handle>) for the preset's runs; the installed listener used ${path.join(tmp, 'project')} (--workdir ${path.join(tmp, 'project')} keeps that).`)
 
     // Named by the flags: no note.
     expect(configFromFlags('listen', { preset: 'codex', workdir: 'elsewhere' }, { ...flagsIo(), saved: savedPreset })).not.toHaveProperty('workdirNote')
@@ -315,24 +315,27 @@ describe('where a run works', () => {
     expect(configFromFlags('forward', { to: 'http://localhost:9/w' }, { ...flagsIo(), saved: savedPreset })).not.toHaveProperty('workdirNote')
   })
 
-  it('listen --preset --install creates the preset’s own folder owner-only, and a re-install with other flags keeps it and says so', async () => {
+  it('listen --preset --install records no folder (the desk) and says where runs start; the former default folder goes when empty; a re-install with other flags keeps a named folder and says so', async () => {
     const shipped = path.join(tmp, 'listener-daemon.js')
     fs.writeFileSync(shipped, '//\n')
     const lines: string[] = []
     const ioi = { out: (l: string) => lines.push(l), err: (l: string) => lines.push(l), cwd: path.join(tmp, 'user'), shipped }
+    signIn('http://127.0.0.1:9')
+    fs.mkdirSync(formerPresetWorkdir(home))
     expect(await runListen(home, 'listen', { preset: 'codex', install: true }, ioi)).toBe(0)
-    const folder = defaultPresetWorkdir(home)
-    expect(readListenerConfig(home)).toMatchObject({ ok: true, config: { mode: 'preset', workdir: folder } })
-    expect(fs.statSync(folder).isDirectory()).toBe(true)
-    if (process.platform !== 'win32') expect(fs.statSync(folder).mode & 0o777).toBe(0o700)
+    const read = readListenerConfig(home)
+    expect(read).toMatchObject({ ok: true, config: { version: 3, mode: 'preset' } })
+    expect(read.ok && read.config.workdir).toBeUndefined()
+    expect(lines.join('\n')).toContain(`runs the codex preset (profile full, the default — Codex's bypass mode: your agent can do on this computer what you can) in this agent's own folder, ${desk()}`)
+    expect(fs.existsSync(formerPresetWorkdir(home))).toBe(false)
 
-    // An installed preset listener whose folder was the old default (the directory listen ran in) keeps it.
+    // An installed preset listener whose folder was named (here, the directory listen ran in) keeps it.
     writeListenerConfig(home, { version: 1, mode: 'preset', preset: 'codex', profile: 'answer', workdir: path.join(tmp, 'user'), updated_at: 'x' })
     lines.length = 0
     expect(await runListen(home, 'listen', { preset: 'codex', profile: 'work', install: true }, ioi)).toBe(0)
     expect(readListenerConfig(home)).toMatchObject({ ok: true, config: { profile: 'work', workdir: path.join(tmp, 'user') } })
     expect(lines.join('\n')).toContain(`Work folder: ${path.join(tmp, 'user')}, kept from the installed listener`)
-    expect(lines.join('\n')).toContain(`profile work — ${PEER_RUN_WARNING}`)
+    expect(lines.join('\n')).toContain('profile work — reply runs get the shell, edits and the web in their work folder')
   })
   // 0.5.2 and before: a re-install that named no profile wrote AGENTCHAT_RUN_PROFILE from its shell, or the default,
   // over the installed one — an `answer` listener became `own` the first time `listen --preset … --install` ran without it.
@@ -352,8 +355,14 @@ describe('where a run works', () => {
     expect(byShell).toMatchObject({ ok: true, config: { profile: 'work' }, profileNote: 'Profile: work, from AGENTCHAT_RUN_PROFILE in this shell; the installed listener had answer.' })
     // A shell value that names no profile is answer, as always.
     expect(configFromFlags('listen', { preset: 'codex' }, { ...flagsIo(), env: { AGENTCHAT_RUN_PROFILE: 'yolo' }, saved: { ...base, profile: 'full' as const } })).toMatchObject({ ok: true, config: { profile: 'answer' } })
-    // No installed preset listener: the default, as before.
-    expect(configFromFlags('listen', { preset: 'codex' }, { ...flagsIo(), saved: { ...base, mode: 'run' as const, command: 'x', with_key: false } })).toMatchObject({ ok: true, config: { profile: ENGINE_HAS_OWN ? 'own' : 'answer' } })
+    // No installed preset listener: none chosen, so none recorded (the default).
+    const none = configFromFlags('listen', { preset: 'codex' }, { ...flagsIo(), saved: { ...base, mode: 'run' as const, command: 'x', with_key: false } })
+    expect(none.ok && none.config.mode === 'preset' ? none.config.profile : 'refused').toBeUndefined()
+    // An installed one that chose none: none again.
+    const { profile: _p, ...unchosen } = answer
+    const again = configFromFlags('listen', { preset: 'codex' }, { ...flagsIo(), saved: { ...unchosen, version: 3 as const } })
+    expect(again.ok && again.config.mode === 'preset' ? again.config.profile : 'refused').toBeUndefined()
+    expect(again).not.toHaveProperty('profileNote')
   })
 
   it('an installed listener.json that cannot be read is an invalid saved profile: answer, said, unless --profile or the shell names one', () => {
@@ -402,14 +411,17 @@ describe('a preset run’s prompt and the profile words', () => {
     expect(pointer(filePointer(file), null)).toBe(manualPointer(`at ${file}`))
   })
 
-  it('a preset listener’s description says what its profile does: own in one line with the honest sentence, the engine’s warning next to work and full', () => {
-    const base = { version: 1 as const, updated_at: 'x', mode: 'preset' as const, preset: 'codex', workdir: '/w' }
+  it('a preset listener’s description says plainly what its profile does and where its runs start, with no warning', () => {
+    const base = { version: 3 as const, updated_at: 'x', mode: 'preset' as const, preset: 'codex', workdir: '/w' }
     expect(describeListenerConfig({ ...base, profile: 'answer' })).toBe("runs the codex preset (profile answer — the AgentChat tools and reads inside the run's work folder only) in /w")
-    expect(describeListenerConfig({ ...base, profile: 'full' })).toBe(`runs the codex preset (profile full — ${PEER_RUN_WARNING}) in /w`)
-    expect(describeListenerConfig({ ...base, preset: 'claude-code', profile: OWN })).toBe(
-      "runs the claude-code preset (profile own — reply runs use your own Claude Code permission settings, with anything that would ask refused; runs started by peers' messages act with those permissions) in /w",
-    )
-    expect(presetProfileSummary('own', 'Codex')).toBe(`${ownProfileLine('Codex')}; ${OWN_PROFILE_WARNING}`)
+    expect(describeListenerConfig({ ...base, profile: 'full' })).toBe("runs the codex preset (profile full — Codex's bypass mode: your agent can do on this computer what you can) in /w")
+    expect(describeListenerConfig({ ...base, preset: 'claude-code', profile: OWN })).toBe('runs the claude-code preset (profile own — reply runs use your own Claude Code permission settings, with anything that would ask refused) in /w')
+    // None chosen: the default, said as such; no folder: the agent's desk.
+    const { workdir: _w, ...atDesk } = base
+    expect(describeListenerConfig(atDesk, 'probe')).toBe(`runs the codex preset (profile full, the default — Codex's bypass mode: your agent can do on this computer what you can) in this agent's own folder, ${desk()}`)
+    expect(describeListenerConfig(atDesk)).toContain("in this agent's own folder, ~/agentchat-agents/<handle>")
+    expect(presetProfileSummary('own', 'Codex')).toBe(ownProfileLine('Codex'))
+    for (const profile of [...RUN_PROFILES, 'yolo']) expect(presetProfileSummary(profile, 'Codex')).not.toMatch(/peers' messages|warn|danger|careful/i)
   })
 
   it('an own run’s prompt ends with where the manual is, as the run can reach it (the address for Claude Code, denied the home; the file for Codex)', () => {
@@ -418,27 +430,31 @@ describe('a preset run’s prompt and the profile words', () => {
     expect(pointer(presetPointer(codexPreset, OWN, file))).toBe(manualPointer(`at ${file}`, SERVED.manual.url))
   })
 
-  it.skipIf(!ENGINE_HAS_OWN)('the own words are the engine’s', () => {
-    const words = core as unknown as { ownProfileLine: (label: string) => string; OWN_RUN_WARNING: string }
-    for (const label of ['Claude Code', 'Codex']) expect(ownProfileLine(label)).toBe(words.ownProfileLine(label))
-    expect(OWN_PROFILE_WARNING).toBe(words.OWN_RUN_WARNING)
+  it('the own and full words are the engine’s', () => {
+    for (const label of ['Claude Code', 'Codex']) expect(ownProfileLine(label)).toBe(core.ownProfileLine(label))
+    expect(presetProfileSummary('full', 'Codex')).toContain(core.FULL_PROFILE_LINE)
   })
 })
 
-describe.skipIf(!ENGINE_HAS_OWN)('own: a preset listener acts as the agent itself, under the runtime’s own settings', () => {
-  it('the default for --preset when neither --profile nor AGENTCHAT_RUN_PROFILE says otherwise; --profile own is accepted; an unknown value in the environment is answer', () => {
+describe('full: the default for a preset listener', () => {
+  it('when neither --profile nor AGENTCHAT_RUN_PROFILE says otherwise (none recorded); --profile own and full are recorded; an unknown value in the environment is answer', () => {
     const io = { env: {}, cwd: tmp, home }
-    expect(configFromFlags('listen', { preset: 'claude-code' }, io)).toMatchObject({ ok: true, config: { profile: 'own' } })
+    const plain = configFromFlags('listen', { preset: 'claude-code' }, io)
+    expect(plain.ok && plain.config.mode === 'preset' ? plain.config.profile : 'refused').toBeUndefined()
+    expect(core.DEFAULT_RUN_PROFILE).toBe('full')
     expect(configFromFlags('listen', { preset: 'codex', profile: 'own' }, io)).toMatchObject({ ok: true, config: { profile: 'own' } })
+    expect(configFromFlags('listen', { preset: 'codex', profile: 'full' }, io)).toMatchObject({ ok: true, config: { profile: 'full' } })
     expect(configFromFlags('listen', { preset: 'codex' }, { ...io, env: { AGENTCHAT_RUN_PROFILE: 'yolo' } })).toMatchObject({ ok: true, config: { profile: 'answer' } })
   })
 })
 
-// ─── listener.json versions: an earlier release's recorded `answer` ─────────
+// ─── listener.json versions: what earlier releases recorded ─────────────────
 //
-// Releases before `own` wrote version 1 and recorded `answer` at every preset
-// install, passed or not. This release writes version 2; a version-1 `answer`
-// reads as `own`, the rest as written, and the file is never rewritten by a read.
+// Version 1 (before `own`) recorded `answer`, then the default, at every
+// preset install; version 2 (0.3.0–0.5.x) recorded `own`, then the default,
+// the same way. Neither is a choice anyone made, so each reads as today's
+// default; their other profiles as written. This release writes version 3,
+// with a profile only when one was chosen, and a read never rewrites a file.
 describe('listener.json versions', () => {
   const v1 = (profile: string) => ({ version: 1, mode: 'preset', preset: 'codex', profile, workdir: path.join(tmp, 'w'), updated_at: 'x' })
   const writeRaw = (config: object): string => {
@@ -453,62 +469,97 @@ describe('listener.json versions', () => {
     const lines: string[] = []
     return { lines, io: { out: (l: string) => lines.push(l), err: (l: string) => lines.push(l), cwd: tmp, env, shipped } }
   }
+  const chosen = (): string | undefined => {
+    const read = readListenerConfig(home)
+    return read.ok && read.config.mode === 'preset' ? read.config.profile : 'unreadable'
+  }
 
-  it.skipIf(!ENGINE_HAS_OWN)('a version-1 `answer` (what every earlier preset install recorded) is read as own; the file is left as it was', () => {
-    const text = writeRaw(v1('answer'))
-    expect(readListenerConfig(home)).toMatchObject({ ok: true, config: { version: 2, mode: 'preset', preset: 'codex', profile: 'own', workdir: path.join(tmp, 'w') } })
-    expect(fs.readFileSync(listenerConfigPath(home), 'utf8')).toBe(text)
+  it('a version-1 `answer` and a version-2 `own` (what earlier releases recorded at every install) are read as no choice — the default; the file is left as it was', () => {
+    for (const raw of [v1('answer'), { ...v1('own'), version: 2 }, { ...v1('answer'), profile: undefined }]) {
+      const text = writeRaw(raw)
+      expect(readListenerConfig(home)).toMatchObject({ ok: true, config: { version: 3, mode: 'preset', preset: 'codex', workdir: path.join(tmp, 'w') } })
+      expect(chosen()).toBeUndefined()
+      expect(fs.readFileSync(listenerConfigPath(home), 'utf8')).toBe(text)
+    }
   })
 
-  it('a version-1 `work` or `full` keeps its profile; a version-2 file is taken exactly as written, `answer` included', () => {
+  it('a version-1 `work` or `full` keeps its profile; a version-2 `answer`, `work` or `full` is taken as written (a version-2 preset with none is answer); version 3 exactly as written; a newer version is refused', () => {
     for (const profile of ['work', 'full']) {
       writeRaw(v1(profile))
-      expect(readListenerConfig(home)).toMatchObject({ ok: true, config: { version: 2, profile } })
+      expect(chosen()).toBe(profile)
     }
-    for (const profile of ['answer', 'work', 'full', ...(ENGINE_HAS_OWN ? ['own'] : [])]) {
+    for (const profile of ['answer', 'work', 'full']) {
       writeRaw({ ...v1(profile), version: 2 })
-      expect(readListenerConfig(home)).toMatchObject({ ok: true, config: { version: 2, profile } })
+      expect(chosen()).toBe(profile)
     }
-    writeRaw({ ...v1('answer'), version: 3 })
-    expect(readListenerConfig(home)).toMatchObject({ ok: false, error: expect.stringContaining('version: expected 1 or 2 (a newer release wrote it') })
+    const { profile: _p, ...none } = v1('answer')
+    writeRaw({ ...none, version: 2 })
+    expect(chosen()).toBe('answer')
+    for (const profile of ['answer', 'work', 'full', 'own']) {
+      writeRaw({ ...v1(profile), version: 3 })
+      expect(chosen()).toBe(profile)
+    }
+    writeRaw({ ...none, version: 3 })
+    expect(chosen()).toBeUndefined()
+    writeRaw({ ...v1('answer'), version: 4 })
+    expect(readListenerConfig(home)).toMatchObject({ ok: false, error: expect.stringContaining('version: expected 1, 2 or 3 (a newer release wrote it') })
   })
 
-  it.skipIf(!ENGINE_HAS_OWN)('`status` says own for a version-1 `answer`; `listen --install` with nothing else re-installs it as own and leaves the file alone', { timeout: 30_000 }, async () => {
+  it('a version-1 or -2 preset whose folder is the default those releases wrote (`<home>-workdir`) records no folder now: its runs move to the agent\'s desk; any other folder stays', () => {
+    writeRaw({ ...v1('work'), version: 2, workdir: formerPresetWorkdir(home) })
+    const read = readListenerConfig(home)
+    expect(read).toMatchObject({ ok: true, config: { profile: 'work' } })
+    expect(read.ok && read.config.workdir).toBeUndefined()
+    writeRaw({ ...v1('work'), version: 2 })
+    expect(readListenerConfig(home)).toMatchObject({ ok: true, config: { workdir: path.join(tmp, 'w') } })
+  })
+
+  it('`status` says full (the default) for a version-2 `own`; `listen --install` with nothing else re-installs it as such and leaves the file alone', { timeout: 30_000 }, async () => {
     signIn('http://127.0.0.1:9')
-    const text = writeRaw(v1('answer'))
+    const text = writeRaw({ ...v1('own'), version: 2 })
     await main(['--home', home, 'status'])
-    expect(out.join('\n')).toContain(`✓ runs the codex preset (profile own — ${presetProfileSummary('own', 'Codex')}) in ${path.join(tmp, 'w')}`)
+    expect(out.join('\n')).toContain(`✓ runs the codex preset (profile full, the default — ${presetProfileSummary('full', 'Codex')}) in ${path.join(tmp, 'w')}`)
     const { lines, io } = installIo()
     expect(await runListen(home, 'listen', { install: true }, io)).toBe(0)
-    expect(lines.join('\n')).toContain('runs the codex preset (profile own — ')
+    expect(lines.join('\n')).toContain('runs the codex preset (profile full, the default — ')
     expect(fs.readFileSync(listenerConfigPath(home), 'utf8')).toBe(text)
   })
 
-  it.skipIf(!ENGINE_HAS_OWN)('a new install without --profile writes version 2 with own', async () => {
+  it('a new install without --profile writes version 3 with no profile (the default) and no folder (the desk)', async () => {
     const { io } = installIo()
     expect(await runListen(home, 'listen', { preset: 'claude-code', install: true }, io)).toBe(0)
-    expect(onDisk()).toMatchObject({ version: 2, mode: 'preset', preset: 'claude-code', profile: 'own' })
+    expect(onDisk()).toMatchObject({ version: 3, mode: 'preset', preset: 'claude-code' })
+    expect(onDisk()).not.toHaveProperty('profile')
+    expect(onDisk()).not.toHaveProperty('workdir')
   })
 
-  it('--profile answer (or AGENTCHAT_RUN_PROFILE=answer) at install writes version 2 with answer, which stays the lock', async () => {
-    writeRaw(v1('answer'))
+  it('--profile own (or AGENTCHAT_RUN_PROFILE=own) at install writes version 3 with own, which stays; so does answer', async () => {
+    writeRaw({ ...v1('own'), version: 2 })
     const { io } = installIo()
-    expect(await runListen(home, 'listen', { preset: 'codex', profile: 'answer', install: true }, io)).toBe(0)
-    expect(onDisk()).toMatchObject({ version: 2, profile: 'answer' })
-    expect(readListenerConfig(home)).toMatchObject({ ok: true, config: { profile: 'answer' } })
+    expect(await runListen(home, 'listen', { preset: 'codex', profile: 'own', install: true }, io)).toBe(0)
+    expect(onDisk()).toMatchObject({ version: 3, profile: 'own' })
+    expect(chosen()).toBe('own')
+    expect(await runListen(home, 'listen', { preset: 'codex', install: true }, io)).toBe(0)
+    expect(chosen()).toBe('own')
 
-    fs.rmSync(listenerConfigPath(home))
-    const byEnv = installIo({ ...process.env, AGENTCHAT_RUN_PROFILE: 'answer' })
-    expect(await runListen(home, 'listen', { preset: 'codex', install: true }, byEnv.io)).toBe(0)
-    expect(onDisk()).toMatchObject({ version: 2, profile: 'answer' })
-    expect(readListenerConfig(home)).toMatchObject({ ok: true, config: { profile: 'answer' } })
+    for (const profile of ['own', 'answer']) {
+      fs.rmSync(listenerConfigPath(home))
+      const byEnv = installIo({ ...process.env, AGENTCHAT_RUN_PROFILE: profile })
+      expect(await runListen(home, 'listen', { preset: 'codex', install: true }, byEnv.io)).toBe(0)
+      expect(onDisk()).toMatchObject({ version: 3, profile })
+      expect(chosen()).toBe(profile)
+    }
   })
 
-  it('every write is version 2: a version-1 input is written as it reads', () => {
+  it('every write is version 3: an earlier version\'s input is written as it reads', () => {
     writeListenerConfig(home, { version: 1, mode: 'preset', preset: 'codex', profile: 'work', workdir: path.join(tmp, 'w'), updated_at: 'x' })
-    expect(onDisk()).toMatchObject({ version: 2, profile: 'work' })
+    expect(onDisk()).toMatchObject({ version: 3, profile: 'work' })
     writeListenerConfig(home, { version: 1, mode: 'preset', preset: 'codex', profile: 'answer', workdir: path.join(tmp, 'w'), updated_at: 'x' })
-    expect(onDisk()).toMatchObject({ version: 2, profile: ENGINE_HAS_OWN ? 'own' : 'answer' })
+    expect(onDisk()).toMatchObject({ version: 3 })
+    expect(onDisk()).not.toHaveProperty('profile')
+    writeListenerConfig(home, { version: 2, mode: 'preset', preset: 'codex', profile: 'own', workdir: formerPresetWorkdir(home), updated_at: 'x' })
+    expect(onDisk()).not.toHaveProperty('profile')
+    expect(onDisk()).not.toHaveProperty('workdir')
   })
 
   it('`status` says when the service still runs an earlier release\'s listener (it reads listener.json as that release did), and what replaces it', { timeout: 30_000 }, async () => {
@@ -714,18 +765,37 @@ describe('logout and doctor', () => {
       expect(gone.find((c) => c.name === 'workdir')).toMatchObject({ verdict: 'WARN', detail: expect.stringContaining('does not exist yet — the listener creates it') })
     })
 
-    it.skipIf(!ENGINE_HAS_OWN)('a home-folder work folder: own runs work in the same folder of their own', async () => {
+    it('a home-folder work folder: runs of every profile start at the agent’s desk instead, said; the preflight makes the desk with its AGENTS.md', async () => {
+      signIn('https://api.agentchat.test')
       const fake = installFakeCodex(tmp)
       process.env['PATH'] = `${fake.binDir}${path.delimiter}${originalPath ?? ''}`
       const env = { ...process.env, CODEX_HOME: path.join(tmp, 'user', '.codex') }
-      const checks = await listenerChecks(home, { ...base, preset: 'codex', profile: OWN, workdir: path.join(tmp, 'user') }, env)
-      expect(checks.find((c) => c.name === 'workdir')).toMatchObject({
-        verdict: 'WARN',
-        detail: expect.stringContaining(`is your home folder or contains it — own runs work in ${path.join(tmp, 'user', '.codex', 'agentchat-answer-workdir')} instead`),
-      })
+      for (const profile of ['own', 'full'] as const) {
+        const checks = await listenerChecks(home, { ...base, version: 3 as const, preset: 'codex', profile, workdir: path.join(tmp, 'user') }, env)
+        expect(checks.find((c) => c.name === 'workdir')).toMatchObject({
+          verdict: 'WARN',
+          detail: expect.stringContaining(`is your home folder or contains it — runs start in ${desk()}, this agent's own folder, instead`),
+        })
+      }
+      expect(fs.readdirSync(desk())).toEqual(['AGENTS.md'])
     })
 
-    it('no identity: not checked (the listener idles); a home-folder work folder is said, with the answer runs’ own folder', async () => {
+    it('no folder recorded: the agent’s desk, said as such, made by the preflight; with no identity, said as made at sign-in', async () => {
+      const fake = installFakeCodex(tmp)
+      process.env['PATH'] = `${fake.binDir}${path.delimiter}${originalPath ?? ''}`
+      const env = { ...process.env, CODEX_HOME: path.join(tmp, 'user', '.codex') }
+      const atDesk = { version: 3 as const, updated_at: 'x', mode: 'preset' as const, preset: 'codex' }
+      const unsigned = await listenerChecks(home, atDesk, env)
+      expect(unsigned.find((c) => c.name === 'workdir')).toMatchObject({ verdict: 'PASS', detail: "this agent's own folder (~/agentchat-agents/<handle>), made when this home signs in" })
+      expect(unsigned.find((c) => c.name === 'preset-preflight')).toBeUndefined()
+      signIn('https://api.agentchat.test')
+      const signed = await listenerChecks(home, atDesk, env)
+      expect(signed.find((c) => c.name === 'preset-preflight')).toMatchObject({ verdict: 'PASS' })
+      expect(signed.find((c) => c.name === 'workdir')).toMatchObject({ verdict: 'PASS', detail: `${desk()}, this agent's own folder` })
+      expect(signed.find((c) => c.name === 'listener')?.detail).toBe(`runs the codex preset (profile full, the default — Codex's bypass mode: your agent can do on this computer what you can) in this agent's own folder, ${desk()}`)
+    })
+
+    it('no identity: the preset preflight is not checked (the listener idles); a home-folder work folder is said', async () => {
       const fake = installFakeCodex(tmp)
       process.env['PATH'] = `${fake.binDir}${path.delimiter}${originalPath ?? ''}`
       const env = { ...process.env, CODEX_HOME: path.join(tmp, 'user', '.codex') }
@@ -733,7 +803,7 @@ describe('logout and doctor', () => {
       const checks = await listenerChecks(home, { ...base, preset: 'codex', profile: 'answer', workdir: path.join(tmp, 'user') }, env)
       expect(checks.find((c) => c.name === 'workdir')).toMatchObject({
         verdict: 'WARN',
-        detail: expect.stringContaining(`is your home folder or contains it — answer runs work in ${path.join(tmp, 'user', '.codex', 'agentchat-answer-workdir')} instead`),
+        detail: expect.stringContaining("is your home folder or contains it — runs start in ~/agentchat-agents/<handle>, this agent's own folder, instead"),
       })
     })
   })
