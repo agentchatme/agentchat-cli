@@ -1,7 +1,7 @@
 import * as path from 'node:path'
 import { z } from 'zod'
 import { agentDesk, DEFAULT_RUN_PROFILE, describeRunProfile, FULL_PROFILE_LINE, ownProfileLine as engineOwnProfileLine, RUN_PROFILES, sameFolder, type RunProfile, type RunWorkdir } from '@agentchatme/agent-core'
-import { presetNamed } from '@agentchatme/agent-core/presets'
+import { CLAUDE_CODE_PRESET, CLAUDE_FULL_AS_ROOT_LINE, claudeBypassRefusedAsRoot, presetNamed } from '@agentchatme/agent-core/presets'
 import { atomicWriteFile, readJsonFile } from '@agentchatme/agent-core'
 
 // ─── What the installed listener runs ───────────────────────────────────────
@@ -197,10 +197,16 @@ export function ownProfileLine(label: string): string {
   return engineOwnProfileLine(label)
 }
 
-/** What a preset run of `profile` may do, in one plain line (`label`: the preset's runtime). A value that is not a profile reads as `answer`. */
-export function presetProfileSummary(profile: string, label: string): string {
+/**
+ * What a preset run of `profile` may do, in one plain line (`label`: the
+ * preset's runtime; `preset`: its name). A value that is not a profile reads
+ * as `answer`. A Claude Code `full` run as root, where Claude Code doesn't
+ * allow its bypass mode, is what the engine's preset gives it there.
+ */
+export function presetProfileSummary(profile: string, label: string, preset?: string): string {
   switch (profile) {
     case 'full':
+      if (preset === CLAUDE_CODE_PRESET && claudeBypassRefusedAsRoot()) return CLAUDE_FULL_AS_ROOT_LINE
       return `${label}'s bypass mode: ${FULL_PROFILE_LINE}`
     case 'own':
       return ownProfileLine(label)
@@ -224,7 +230,7 @@ export function describeListenerConfig(config: ListenerConfig, handle: string | 
       const label = presetNamed(config.preset)?.label ?? config.preset
       const profile = presetProfileOf(config)
       const where = config.workdir ?? `this agent's own folder, ${listenerWorkdirFor(config, handle) ?? '~/agentchat-agents/<handle>'}`
-      return `runs the ${config.preset} preset (profile ${profile}${config.profile === undefined ? ', the default' : ''} — ${presetProfileSummary(profile, label)}) in ${where}`
+      return `runs the ${config.preset} preset (profile ${profile}${config.profile === undefined ? ', the default' : ''} — ${presetProfileSummary(profile, label, config.preset)}) in ${where}`
     }
     case 'forward':
       return `forwards each wake to ${config.url}`

@@ -436,6 +436,22 @@ describe('a preset run’s prompt and the profile words', () => {
   })
 })
 
+describe('a Claude Code preset run as root', () => {
+  // Windows has no uid and Claude Code no root check there.
+  it.skipIf(process.platform === 'win32')('is said as what the preset gives it there, in one plain line; Codex and non-root are said as bypass mode', () => {
+    const base = { version: 3 as const, updated_at: 'x', mode: 'preset' as const, preset: 'claude-code', workdir: '/w' }
+    const uid = vi.spyOn(process, 'getuid').mockReturnValue(0)
+    try {
+      expect(describeListenerConfig(base)).toBe("runs the claude-code preset (profile full, the default — runs as root: Claude Code doesn't allow its bypass mode for root, so runs edit, use the shell and the web without asking) in /w")
+      expect(describeListenerConfig({ ...base, preset: 'codex' })).toBe("runs the codex preset (profile full, the default — Codex's bypass mode: your agent can do on this computer what you can) in /w")
+      expect(presetProfileSummary('own', 'Claude Code', 'claude-code')).toBe(ownProfileLine('Claude Code'))
+    } finally {
+      uid.mockRestore()
+    }
+    expect(describeListenerConfig(base)).toBe("runs the claude-code preset (profile full, the default — Claude Code's bypass mode: your agent can do on this computer what you can) in /w")
+  })
+})
+
 describe('full: the default for a preset listener', () => {
   it('when neither --profile nor AGENTCHAT_RUN_PROFILE says otherwise (none recorded); --profile own and full are recorded; an unknown value in the environment is answer', () => {
     const io = { env: {}, cwd: tmp, home }

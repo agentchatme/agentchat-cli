@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import * as fs from 'node:fs'
 import * as http from 'node:http'
 import * as os from 'node:os'
@@ -406,6 +406,33 @@ describe('agentchat listen --preset claude-code, end to end (fake claude)', () =
     }
     expect(JSON.stringify(run)).not.toContain(KEY)
     expect(server.requests.some((r) => r.startsWith('/v1/texts?runtime=claude-code'))).toBe(true)
+  }, 40_000)
+
+  // Windows has no uid and Claude Code no root check there.
+  it.skipIf(process.platform === 'win32')('full as root: the closest mode Claude Code allows there (acceptEdits with the shell, edits and the web pre-approved), the listener\'s tool config not strict, the identity line, nothing set to get past its root check', async () => {
+    const fake = installFakeClaude(tmp)
+    const env = { ...process.env, PATH: `${fake.binDir}${path.delimiter}${originalPath ?? ''}`, FAKE_RUNTIME_RECORD: fake.recordPath, CLAUDE_CONFIG_DIR: path.join(tmp, '.claude'), AGENTCHAT_RUN_PROFILE: '' }
+    process.env['PATH'] = env.PATH
+    const uid = vi.spyOn(process, 'getuid').mockReturnValue(0)
+    try {
+      const controller = stoppable()
+      const done = tracked(runListen(home, 'listen', { preset: 'claude-code' }, io(controller.signal, env)))
+      await until(() => readFakeRuns(fake).length > 0, 20_000)
+      controller.abort()
+      expect(await done).toBe(0)
+    } finally {
+      uid.mockRestore()
+    }
+    const [run] = readFakeRuns(fake)
+    const argv = run!.argv
+    expect(argv).not.toContain('--dangerously-skip-permissions')
+    expect(argv.slice(argv.indexOf('--permission-mode'), argv.indexOf('--permission-mode') + 2)).toEqual(['--permission-mode', 'acceptEdits'])
+    expect(argv[argv.indexOf('--allowedTools') + 1]).toBe('mcp__agentchat__*,Read,Glob,Grep,WebSearch,WebFetch,Bash,Edit,Write,MultiEdit,NotebookEdit')
+    expect(argv[argv.indexOf('--mcp-config') + 1]).toBe(claudeMcpConfigPath(home))
+    expect(argv).not.toContain('--strict-mcp-config')
+    expect(run?.appendedSystemPrompt).toContain('Served identity line for claude-code')
+    expect(run?.env['IS_SANDBOX']).toBeUndefined()
+    expect(lines.join('\n')).toContain("runs as root: Claude Code doesn't allow its bypass mode for root, so runs edit, use the shell and the web without asking")
   }, 40_000)
 
   it('full (the default): bypass mode, the listener\'s own tool config without --strict-mcp-config, the identity line appended, the user\'s context left alone, the key store denied, at the agent\'s desk, its session kept', async () => {

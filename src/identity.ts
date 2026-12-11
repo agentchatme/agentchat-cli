@@ -7,10 +7,8 @@ import { describeListenerConfig, listenerWorkdirFor, presetProfileOf, readListen
 import { forwardUrlProblem, readForwardSecret } from './listener/forward.js'
 import {
   CLAUDE_CODE_PRESET,
-  CLAUDE_ROOT_BYPASS_NOTE,
   CODEX_PRESET,
   ClaudeRunner,
-  claudeBypassRefusedAsRoot,
   claudeConfigDirFrom,
   claudeHomeFor,
   claudeMcpConfigPath,
@@ -224,8 +222,6 @@ export async function listenerChecks(home: string, config: ListenerConfig, env: 
       const profile = presetProfileOf(config)
       const mcpContext = { home, apiBase, env, profile }
       for (const line of preset.describeMcp(mcpContext)) presetChecks.push(check('preset-mcp', 'PASS', line))
-      // Claude Code refuses its bypass mode as root unless it recognizes a sandbox: said, as runs would fail with it.
-      if (preset.name === CLAUDE_CODE_PRESET && profile === 'full' && claudeBypassRefusedAsRoot()) presetChecks.push(check('preset-profile', 'WARN', CLAUDE_ROOT_BYPASS_NOTE))
       // The runner's own gate needs a working, signed-in runtime first (and a work folder: an agent); the check above says when it is not.
       if (inspected.ok && workdir !== null) presetChecks.push(await presetPreflightCheck(home, preset, profile, workdir, env, apiBase))
     }
