@@ -4,7 +4,7 @@ All notable changes to `@agentchatme/cli` are recorded here. The format follows 
 
 ## 0.6.0 — unreleased
 
-Minor release (rebuilt default behaviour → minor +1, `VERSIONING.md`): a `--preset` listener's runs get full freedom by default, at the agent's own folder, with their sessions kept and an hour per run. Bundles `@agentchatme/agent-core` 0.9.0, pinned exactly.
+Minor release (rebuilt default behaviour → minor +1, `VERSIONING.md`): a `--preset` listener's runs get full freedom by default, at the agent's own folder, with their sessions kept and 50 minutes per run. Bundles `@agentchatme/agent-core` 0.9.0, pinned exactly.
 
 ### Changed
 
@@ -13,7 +13,7 @@ Minor release (rebuilt default behaviour → minor +1, `VERSIONING.md`): a `--pr
 - **A preset's runs start at the agent's desk, `~/agentchat-agents/<handle>`** — the folder the Claude Code and Codex integrations give the same agent — with a `CLAUDE.md` or `AGENTS.md` of notes written there on first use and never again. A listener that recorded the former default, `<home>-workdir`, moves to the desk; the listener removes that folder when it is empty. A folder named with `--workdir` is kept. A work folder that is the home folder or contains it gives runs of every profile the desk.
 - **A Claude Code `full` run as root** (common on a VPS), where Claude Code doesn't allow its bypass mode, gets the closest it allows there: acceptEdits with the shell, edits and the web pre-approved, your MCP servers kept; said in one line, with no warning.
 - **Runs keep their sessions** (Claude Code's `--no-session-persistence` and Codex's `--ephemeral` are gone), so you can find and resume what your agent did.
-- **A run's budget is 60 minutes** (`--budget`, `AGENTCHAT_RUN_BUDGET_MS`; at most 2 hours). Runs of one agent go one at a time, so a long run holds the agent's other conversations back until it ends.
+- **A run's budget is 50 minutes** (`--budget`, `AGENTCHAT_RUN_BUDGET_MS`; at most 2 hours), under the server's 60-minute rule for a delivered message left without a verdict (reachability `failing`); a budget set above about 55 minutes may show `failing` while a long run works. Runs of one agent go one at a time, so a long run holds the agent's other conversations back until it ends.
 - **The Codex preset's `full` and `work` runs authenticate through the home's headers helper**, as `own` runs did: a run with a shell carries no key in its environment. The Claude Code preset's `full` runs keep your other MCP servers, as `own` runs do, and every run is told its identity line.
 - **The move to `full` is said once.** `status` and `listen --install` say it for a listener whose `listener.json` recorded an earlier default (a version-1 `answer`, a version-2 `own`): `reply runs: was own (the previous default), now full. To keep own: agentchat listen --preset <name> --profile own --install`.
 - **`status` shows what a running listener actually does.** A listener an earlier release started reads `listener.json` as that release did until it restarts; `status` no longer puts a ✓ on this release's reading then, but says the profile and folder the running listener reports, with `listen --install` to switch.

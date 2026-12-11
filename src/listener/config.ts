@@ -54,7 +54,7 @@ const Common = {
   version: z.union([z.literal(1), z.literal(2), z.literal(LISTENER_CONFIG_VERSION)], {
     errorMap: () => ({ message: `expected 1, 2 or ${LISTENER_CONFIG_VERSION} (a newer release wrote it: install the listener again with this one)` }),
   }),
-  /** A run is killed past this. Absent: `AGENTCHAT_RUN_BUDGET_MS`, then 60 min. */
+  /** A run is killed past this. Absent: `AGENTCHAT_RUN_BUDGET_MS`, then 50 min. */
   budget_ms: z.number().int().min(1_000).max(2 * 3_600_000).optional(),
   updated_at: z.string(),
 }

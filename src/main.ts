@@ -45,7 +45,7 @@ Be woken (one run per conversation that owes a reply, one at a time; the served 
                                                the run's work folder only — no web, no shell, no other MCP server.
                                                Runs start in the agent's own folder, ~/agentchat-agents/<handle>,
                                                with a CLAUDE.md or AGENTS.md of notes (--workdir names another;
-                                               --run keeps the directory listen ran in). A run gets an hour
+                                               --run keeps the directory listen ran in). A run gets 50 minutes
                                                (--budget), and keeps its session as yours do
   ${cli} listen --install                       re-install the saved listener
   ${cli} listen --uninstall                     remove the background service
