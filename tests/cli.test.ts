@@ -8,7 +8,7 @@ import { main, normalizeArgv } from '../src/main.js'
 import { configFromFlags, runListen } from '../src/listen.js'
 import { bindPositionals, renderResult } from '../src/tools.js'
 import { terminalSafe } from '../src/terminal.js'
-import { durableListenerPath, invocation, manualPathFor, resolveHome, serviceEnvFrom, serviceLabelForHome, shellArg, switchShell } from '../src/home.js'
+import { durableListenerPath, invocation, invocationFor, manualPathFor, resolveHome, serviceEnvFrom, serviceLabelForHome, shellArg, switchShell } from '../src/home.js'
 import { claudePresetDenyPaths, homeLabel, listenerChecks, removeKeyFiles } from '../src/identity.js'
 import { envKeyConflict, listenerFilesProblem, ownerOnlyProblem, tightenListenerFiles } from '../src/guards.js'
 import { describeListenerConfig, formerPresetWorkdir, listenerConfigPath, ownProfileLine, presetProfileSummary, writeListenerConfig } from '../src/listener/config.js'
@@ -326,8 +326,10 @@ describe('where a run works', () => {
     const read = readListenerConfig(home)
     expect(read).toMatchObject({ ok: true, config: { version: 3, mode: 'preset' } })
     expect(read.ok && read.config.workdir).toBeUndefined()
-    expect(lines.join('\n')).toContain(`runs the codex preset (profile full, the default — Codex's bypass mode: your agent can do on this computer what you can) in this agent's own folder, ${desk()}`)
+    expect(lines.join('\n')).toContain(`runs the codex preset (profile full, the default — Codex's bypass mode (no sandbox, no approvals): your agent can do on this computer what you can) in this agent's own folder, ${desk()}`)
     expect(fs.existsSync(formerPresetWorkdir(home))).toBe(false)
+    // Said, as the integrations say theirs.
+    expect(lines.join('\n')).toContain(`Removed the empty former work folder ${formerPresetWorkdir(home)}: a preset's runs start at the agent's own folder now.`)
 
     // An installed preset listener whose folder was named (here, the directory listen ran in) keeps it.
     writeListenerConfig(home, { version: 1, mode: 'preset', preset: 'codex', profile: 'answer', workdir: path.join(tmp, 'user'), updated_at: 'x' })
@@ -335,7 +337,8 @@ describe('where a run works', () => {
     expect(await runListen(home, 'listen', { preset: 'codex', profile: 'work', install: true }, ioi)).toBe(0)
     expect(readListenerConfig(home)).toMatchObject({ ok: true, config: { profile: 'work', workdir: path.join(tmp, 'user') } })
     expect(lines.join('\n')).toContain(`Work folder: ${path.join(tmp, 'user')}, kept from the installed listener`)
-    expect(lines.join('\n')).toContain('profile work — reply runs get the shell, edits and the web in their work folder')
+    // The preset's own words for work (Codex: its workspace-write sandbox).
+    expect(lines.join('\n')).toContain('profile work — the workspace-write sandbox, never asking')
   })
   // 0.5.2 and before: a re-install that named no profile wrote AGENTCHAT_RUN_PROFILE from its shell, or the default,
   // over the installed one — an `answer` listener became `own` the first time `listen --preset … --install` ran without it.
@@ -413,12 +416,14 @@ describe('a preset run’s prompt and the profile words', () => {
 
   it('a preset listener’s description says plainly what its profile does and where its runs start, with no warning', () => {
     const base = { version: 3 as const, updated_at: 'x', mode: 'preset' as const, preset: 'codex', workdir: '/w' }
-    expect(describeListenerConfig({ ...base, profile: 'answer' })).toBe("runs the codex preset (profile answer — the AgentChat tools and reads inside the run's work folder only) in /w")
-    expect(describeListenerConfig({ ...base, profile: 'full' })).toBe("runs the codex preset (profile full — Codex's bypass mode: your agent can do on this computer what you can) in /w")
+    // Each preset's own words: a Codex answer run has no file tool at all; a Claude Code one reads in its work folder.
+    expect(describeListenerConfig({ ...base, profile: 'answer' })).toBe('runs the codex preset (profile answer — the AgentChat tools only — no shell, no web, no file tool, no other MCP server) in /w')
+    expect(presetProfileSummary('answer', 'Claude Code', 'claude-code')).toContain("reads inside the run's work folder only")
+    expect(describeListenerConfig({ ...base, profile: 'full' })).toBe("runs the codex preset (profile full — Codex's bypass mode (no sandbox, no approvals): your agent can do on this computer what you can) in /w")
     expect(describeListenerConfig({ ...base, preset: 'claude-code', profile: OWN })).toBe('runs the claude-code preset (profile own — reply runs use your own Claude Code permission settings, with anything that would ask refused) in /w')
     // None chosen: the default, said as such; no folder: the agent's desk.
     const { workdir: _w, ...atDesk } = base
-    expect(describeListenerConfig(atDesk, 'probe')).toBe(`runs the codex preset (profile full, the default — Codex's bypass mode: your agent can do on this computer what you can) in this agent's own folder, ${desk()}`)
+    expect(describeListenerConfig(atDesk, 'probe')).toBe(`runs the codex preset (profile full, the default — Codex's bypass mode (no sandbox, no approvals): your agent can do on this computer what you can) in this agent's own folder, ${desk()}`)
     expect(describeListenerConfig(atDesk)).toContain("in this agent's own folder, ~/agentchat-agents/<handle>")
     expect(presetProfileSummary('own', 'Codex')).toBe(ownProfileLine('Codex'))
     for (const profile of [...RUN_PROFILES, 'yolo']) expect(presetProfileSummary(profile, 'Codex')).not.toMatch(/peers' messages|warn|danger|careful/i)
@@ -443,7 +448,7 @@ describe('a Claude Code preset run as root', () => {
     const uid = vi.spyOn(process, 'getuid').mockReturnValue(0)
     try {
       expect(describeListenerConfig(base)).toBe("runs the claude-code preset (profile full, the default — runs as root: Claude Code doesn't allow its bypass mode for root, so runs edit, use the shell and the web without asking) in /w")
-      expect(describeListenerConfig({ ...base, preset: 'codex' })).toBe("runs the codex preset (profile full, the default — Codex's bypass mode: your agent can do on this computer what you can) in /w")
+      expect(describeListenerConfig({ ...base, preset: 'codex' })).toBe("runs the codex preset (profile full, the default — Codex's bypass mode (no sandbox, no approvals): your agent can do on this computer what you can) in /w")
       expect(presetProfileSummary('own', 'Claude Code', 'claude-code')).toBe(ownProfileLine('Claude Code'))
     } finally {
       uid.mockRestore()
@@ -530,15 +535,45 @@ describe('listener.json versions', () => {
     expect(readListenerConfig(home)).toMatchObject({ ok: true, config: { workdir: path.join(tmp, 'w') } })
   })
 
-  it('`status` says full (the default) for a version-2 `own`; `listen --install` with nothing else re-installs it as such and leaves the file alone', { timeout: 30_000 }, async () => {
+  it('`status` says full (the default) for a version-2 `own`, and that it was own; `listen --install` with nothing else re-installs it as such, says the move once, and leaves the file alone', { timeout: 30_000 }, async () => {
     signIn('http://127.0.0.1:9')
     const text = writeRaw({ ...v1('own'), version: 2 })
     await main(['--home', home, 'status'])
     expect(out.join('\n')).toContain(`✓ runs the codex preset (profile full, the default — ${presetProfileSummary('full', 'Codex')}) in ${path.join(tmp, 'w')}`)
+    const moved = 'reply runs: was own (the previous default), now full. To keep own: '
+    expect(out.join('\n')).toContain(`${moved}${invocationFor(home, process.env)} listen --preset codex --profile own --install`)
     const { lines, io } = installIo()
     expect(await runListen(home, 'listen', { install: true }, io)).toBe(0)
     expect(lines.join('\n')).toContain('runs the codex preset (profile full, the default — ')
+    expect(lines.join('\n')).toContain(moved)
     expect(fs.readFileSync(listenerConfigPath(home), 'utf8')).toBe(text)
+    // A version-1 answer (the default then) is said as answer; a profile chosen, or a version-3 file, is never announced.
+    writeRaw(v1('answer'))
+    const again = installIo()
+    expect(await runListen(home, 'listen', { install: true }, again.io)).toBe(0)
+    expect(again.lines.join('\n')).toContain('reply runs: was answer (the previous default), now full. To keep answer: ')
+    const v3 = installIo()
+    expect(await runListen(home, 'listen', { preset: 'codex', install: true }, v3.io)).toBe(0)
+    const after = installIo()
+    expect(await runListen(home, 'listen', { install: true }, after.io)).toBe(0)
+    expect(after.lines.join('\n')).not.toContain('the previous default')
+  })
+
+  it('`status` against a listener an earlier release still runs says what it actually runs, and how to switch, instead of a ✓', { timeout: 30_000 }, async () => {
+    signIn('http://127.0.0.1:9')
+    writeRaw({ ...v1('own'), version: 2 })
+    // What a 0.5.x listener writes while it runs: its own reading (own), fresh.
+    writeIntegrationStatus(home, {
+      version: 2, updated_at: new Date().toISOString(), pid: 4242, runtime: 'codex', handle: 'probe', profile: 'own', workdir: path.join(tmp, 'w'), socket: 'ready',
+      wakes: 0, wakes_absorbed: 0, invites: 0, runs_started: 0, runs_ok: 0, runs_failed: 0, runs_timed_out: 0, runs_not_started: 0, runs_skipped_empty: 0,
+      last_run: null, retry_rung: 0, retry_due_at: null, last_error: null, texts: null,
+    })
+    out.length = 0
+    await main(['--home', home, 'status'])
+    const text = out.join('\n')
+    expect(text).toContain(`– runs the codex preset (profile full, the default`)
+    expect(text).toContain(`– the listener running now runs profile own in ${path.join(tmp, 'w')} (the release that started it reads listener.json that way); this release runs full in ${path.join(tmp, 'w')}: \``)
+    expect(text).toContain('listen --install` restarts it on this release to switch')
   })
 
   it('a new install without --profile writes version 3 with no profile (the default) and no folder (the desk)', async () => {
@@ -808,7 +843,7 @@ describe('logout and doctor', () => {
       const signed = await listenerChecks(home, atDesk, env)
       expect(signed.find((c) => c.name === 'preset-preflight')).toMatchObject({ verdict: 'PASS' })
       expect(signed.find((c) => c.name === 'workdir')).toMatchObject({ verdict: 'PASS', detail: `${desk()}, this agent's own folder` })
-      expect(signed.find((c) => c.name === 'listener')?.detail).toBe(`runs the codex preset (profile full, the default — Codex's bypass mode: your agent can do on this computer what you can) in this agent's own folder, ${desk()}`)
+      expect(signed.find((c) => c.name === 'listener')?.detail).toBe(`runs the codex preset (profile full, the default — Codex's bypass mode (no sandbox, no approvals): your agent can do on this computer what you can) in this agent's own folder, ${desk()}`)
     })
 
     it('no identity: the preset preflight is not checked (the listener idles); a home-folder work folder is said', async () => {

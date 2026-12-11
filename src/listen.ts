@@ -1,8 +1,8 @@
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 import { ensureForwardSecret, forwardSecretPath, forwardUrlProblem } from './listener/forward.js'
-import { describeListenerConfig, formerPresetWorkdir, LISTENER_CONFIG_VERSION, ListenerConfigSchema, listenerConfigPath, listenerWorkdir, readListenerConfig, writeListenerConfig, type ListenerConfig, type ListenerConfigInput } from './listener/config.js'
-import { describeListenerStopped, describeServiceSwitches, FALLBACK_RUN_PROFILE, INTEGRATION_ENV, INTEGRATION_ENV_LEGACY, isRunProfile, keptSetting, removeEmptyFolders, reportListenerStopped, resolveIdentity, resolveRunProfile, RUN_PROFILE_ENV, type RunProfile } from '@agentchatme/agent-core'
+import { describeListenerConfig, formerDefaultProfileIn, formerPresetWorkdir, LISTENER_CONFIG_VERSION, ListenerConfigSchema, listenerConfigPath, listenerWorkdir, readListenerConfig, writeListenerConfig, type ListenerConfig, type ListenerConfigInput } from './listener/config.js'
+import { defaultProfileMovedLine, DEFAULT_RUN_PROFILE, describeListenerStopped, describeServiceSwitches, FALLBACK_RUN_PROFILE, INTEGRATION_ENV, INTEGRATION_ENV_LEGACY, isRunProfile, keptSetting, removeEmptyFolders, reportListenerStopped, resolveIdentity, resolveRunProfile, RUN_PROFILE_ENV, type RunProfile } from '@agentchatme/agent-core'
 import { runIntegration } from '@agentchatme/agent-core/daemon'
 import { presetNamed, presetNames } from '@agentchatme/agent-core/presets'
 import { cliClient, invocationFor, offByLegacySwitch } from './home.js'
@@ -262,6 +262,8 @@ export async function runListen(home: string, mode: 'listen' | 'forward', flags:
 
   // `listen --install` with nothing else re-installs what is saved.
   const nothingGiven = flags.run === undefined && flags.preset === undefined && flags.to === undefined
+  // A default an earlier release recorded as if chosen (read today as none), before this install writes over it: said once.
+  const formerDefault = flags.install === true ? formerDefaultProfileIn(home) : null
   let config: ListenerConfig
   let workdirNote: string | null = null
   let profileNote: string | null = null
@@ -313,9 +315,15 @@ export async function runListen(home: string, mode: 'listen' | 'forward', flags:
   const handle = identity?.handle ?? null
   const forwardNote = config.mode === 'forward' ? [`Bearer secret: ${forwardSecretPath(home)} — your endpoint checks \`Authorization: Bearer <that file's contents>\`.`] : []
   // A preset's runs start at the agent's desk, which the preset makes (owner-only) with its notes when they
-  // start. The folder releases before 0.6.0 made for them beside the home goes when it is empty.
-  if (config.mode === 'preset') removeEmptyFolders([formerPresetWorkdir(home)], config.workdir ?? null)
-  const workdirLines = [workdirNote, profileNote].filter((line): line is string => line !== null)
+  // start. The folder releases before 0.6.0 made for them beside the home goes when it is empty, and that is said.
+  const removedFormer = config.mode === 'preset' ? removeEmptyFolders([formerPresetWorkdir(home)], config.workdir ?? null) : []
+  const formerLine = removedFormer.length > 0 ? `Removed the empty former work folder ${removedFormer.join(', ')}: a preset's runs start at the agent's own folder now.` : null
+  // An install that never chose a profile, recorded by an earlier release as its default: it moves to this release's.
+  const movedLine =
+    config.mode === 'preset' && config.profile === undefined && formerDefault !== null && formerDefault !== DEFAULT_RUN_PROFILE
+      ? defaultProfileMovedLine(formerDefault, `${cli} listen --preset ${config.preset} --profile ${formerDefault} --install`)
+      : null
+  const workdirLines = [workdirNote, profileNote, movedLine, formerLine].filter((line): line is string => line !== null)
 
   if (flags.install === true) {
     // A `--run` command is checked the way the service will start it, before anything is written.

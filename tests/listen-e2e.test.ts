@@ -452,6 +452,8 @@ describe('agentchat listen --preset claude-code, end to end (fake claude)', () =
     expect(argv[argv.indexOf('--allowedTools') + 1]).toBe('mcp__agentchat__*')
     expect(fs.realpathSync(run!.cwd)).toBe(fs.realpathSync(desk()))
     expect(fs.readFileSync(path.join(desk(), 'CLAUDE.md'), 'utf-8')).toContain('@probe')
+    // The CLI places no session-start hook (nothing of it goes into ~/.claude), so its desks never claim the note is shown.
+    expect(fs.readFileSync(path.join(desk(), 'CLAUDE.md'), 'utf-8')).not.toContain('For my person')
     expect(run?.appendedSystemPrompt).toContain('Served identity line for claude-code')
     expect(run?.env['CLAUDE_CODE_DISABLE_CLAUDE_MDS']).toBeUndefined()
     // Its prompt says where the manual is, as it can reach it: the address the served texts announce (the home is denied to it).
@@ -505,6 +507,7 @@ describe('agentchat listen --preset codex, end to end (fake codex)', () => {
     const own = codexRunArgs('full', { workdir: desk(), mcp: { url: `${server.apiBase}/mcp`, keyEnv: 'AGENTCHAT_LISTENER_API_KEY', headersHelper: helper, clientVersion: VERSION } })
     expect(run?.argv).toEqual(own)
     expect(fs.readFileSync(path.join(desk(), 'AGENTS.md'), 'utf-8')).toContain('@probe')
+    expect(fs.readFileSync(path.join(desk(), 'AGENTS.md'), 'utf-8')).not.toContain('For my person')
     // One listing, with the run's own flags: how Codex's agentchat entry authenticates (nothing is switched off).
     expect(readFakeMcpLists(lists)).toHaveLength(1)
     expect(readFakeMcpLists(lists)[0]?.argv).toEqual(['mcp', 'list', '--json', ...own.slice(own.indexOf('-c'), -1)])

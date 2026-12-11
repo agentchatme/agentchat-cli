@@ -1,7 +1,7 @@
 import * as path from 'node:path'
 import { z } from 'zod'
-import { agentDesk, DEFAULT_RUN_PROFILE, describeRunProfile, FULL_PROFILE_LINE, ownProfileLine as engineOwnProfileLine, RUN_PROFILES, sameFolder, type RunProfile, type RunWorkdir } from '@agentchatme/agent-core'
-import { CLAUDE_CODE_PRESET, CLAUDE_FULL_AS_ROOT_LINE, claudeBypassRefusedAsRoot, presetNamed } from '@agentchatme/agent-core/presets'
+import { agentDesk, DEFAULT_RUN_PROFILE, describeRunProfile, isRunProfile, ownProfileLine as engineOwnProfileLine, RUN_PROFILES, sameFolder, type RunProfile, type RunWorkdir } from '@agentchatme/agent-core'
+import { PRESETS, presetNamed } from '@agentchatme/agent-core/presets'
 import { atomicWriteFile, readJsonFile } from '@agentchatme/agent-core'
 
 // ─── What the installed listener runs ───────────────────────────────────────
@@ -199,22 +199,31 @@ export function ownProfileLine(label: string): string {
 
 /**
  * What a preset run of `profile` may do, in one plain line (`label`: the
- * preset's runtime; `preset`: its name). A value that is not a profile reads
- * as `answer`. A Claude Code `full` run as root, where Claude Code doesn't
- * allow its bypass mode, is what the engine's preset gives it there.
+ * preset's runtime; `preset`: its name, else the preset with that label): the
+ * preset's own words (`Preset.describeProfile`), the same its runner writes
+ * into the listener's status — a Claude Code `full` run as root, a Codex
+ * `answer` run without a file tool. A value that is not a profile reads as
+ * `answer`.
  */
 export function presetProfileSummary(profile: string, label: string, preset?: string): string {
-  switch (profile) {
-    case 'full':
-      if (preset === CLAUDE_CODE_PRESET && claudeBypassRefusedAsRoot()) return CLAUDE_FULL_AS_ROOT_LINE
-      return `${label}'s bypass mode: ${FULL_PROFILE_LINE}`
-    case 'own':
-      return ownProfileLine(label)
-    case 'work':
-      return describeRunProfile('work')
-    default:
-      return "the AgentChat tools and reads inside the run's work folder only"
-  }
+  const named = preset !== undefined ? presetNamed(preset) : (Object.values(PRESETS).find((p) => p.label === label) ?? null)
+  return named !== null ? named.describeProfile(profile) : describeRunProfile(isRunProfile(profile) ? profile : 'answer', label)
+}
+
+/**
+ * The default an earlier release recorded as if it were chosen (see
+ * "Versions" above): a version-1 preset's `answer` (or none), a version-2
+ * preset's `own`. Read today as no choice, so the listener moves to this
+ * release's default; null for anything else (a profile chosen, a version-3
+ * file, no file, not a preset).
+ */
+export function formerDefaultProfileIn(home: string): RunProfile | null {
+  const parsed = ListenerConfigFileSchema.safeParse(readJsonFile<unknown>(listenerConfigPath(home)))
+  if (!parsed.success || parsed.data.mode !== 'preset') return null
+  const { version, profile } = parsed.data
+  if (version === 1 && (profile === undefined || profile === 'answer')) return 'answer'
+  if (version === 2 && profile === 'own') return 'own'
+  return null
 }
 
 /**

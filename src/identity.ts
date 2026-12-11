@@ -1,9 +1,9 @@
 import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
-import { agentDesk, agentLockDir, alwaysOnWanted, checkManual, DEFAULT_API_BASE, createIdentityCommands, describeManualSync, describeServiceSwitches, integrationStatusAge, integrationStatusFresh, probeHostedMcp, readAlwaysOnInstalledVersion, readCredentials, readIntegrationStatus, renderAnchorBlock, resolveIdentity, sameFolder, SWITCH_CHANGE_HINT, syncManual, workdirExposesHome, type AgentDesk, type DoctorCheck, type DoctorContext, type HostProfile, type IdentityCommands, type RunProfile, type ServedManual, type StatusContext } from '@agentchatme/agent-core'
+import { agentDesk, agentLockDir, alwaysOnWanted, checkManual, DEFAULT_API_BASE, DEFAULT_RUN_PROFILE, defaultProfileMovedLine, createIdentityCommands, describeManualSync, describeServiceSwitches, integrationStatusAge, integrationStatusFresh, probeHostedMcp, readAlwaysOnInstalledVersion, readCredentials, readIntegrationStatus, renderAnchorBlock, resolveIdentity, sameFolder, SWITCH_CHANGE_HINT, syncManual, workdirExposesHome, type AgentDesk, type DoctorCheck, type DoctorContext, type HostProfile, type IdentityCommands, type RunProfile, type ServedManual, type StatusContext } from '@agentchatme/agent-core'
 import { checkDoctorDetail, INSIDE_CHECK_RUN, insideCheckRun, runStartCheck, type CheckEnvironment, type RunListenerConfig } from './listener/start-check.js'
-import { describeListenerConfig, listenerWorkdirFor, presetProfileOf, readListenerConfig, type ListenerConfig } from './listener/config.js'
+import { describeListenerConfig, formerDefaultProfileIn, listenerWorkdirFor, presetProfileOf, readListenerConfig, type ListenerConfig } from './listener/config.js'
 import { forwardUrlProblem, readForwardSecret } from './listener/forward.js'
 import {
   CLAUDE_CODE_PRESET,
@@ -198,6 +198,24 @@ export async function commandStartCheck(home: string, config: RunListenerConfig,
   return check('command-check', result.state === 'timed_out' ? 'WARN' : 'FAIL', detail)
 }
 
+/**
+ * What the running listener does, when that is not what this release reads
+ * `listener.json` as: its profile and work folder, from its own status (fresh
+ * only: a listener running now). Null when they agree, or when no listener
+ * runs.
+ */
+export function runningListenerDiffers(home: string, config: ListenerConfig, handle: string | null): string | null {
+  if (config.mode !== 'preset') return null
+  const status = readIntegrationStatus(home)
+  if (status === null || !integrationStatusFresh(status)) return null
+  const profile = presetProfileOf(config)
+  const workdir = listenerWorkdirFor(config, handle)
+  const otherProfile = status.profile !== profile
+  const otherFolder = status.workdir !== undefined && workdir !== null && !sameFolder(status.workdir, workdir)
+  if (!otherProfile && !otherFolder) return null
+  return `the listener running now runs profile ${status.profile}${status.workdir !== undefined ? ` in ${status.workdir}` : ''} (the release that started it reads listener.json that way); this release runs ${profile}${workdir !== null ? ` in ${workdir}` : ''}`
+}
+
 /** What the configured listener needs to work, as doctor checks. */
 export async function listenerChecks(home: string, config: ListenerConfig, env: NodeJS.ProcessEnv = process.env, apiBase: string = DEFAULT_API_BASE): Promise<DoctorCheck[]> {
   const handle = readCredentials(home)?.handle ?? null
@@ -388,7 +406,18 @@ export function cliProfile(home: string, env: NodeJS.ProcessEnv = process.env): 
       const identity = resolveIdentity(home, { envKey: false })
       const read = readListenerConfig(home)
       const lines = ['Listener:']
-      lines.push(read.ok ? `  ✓ ${describeListenerConfig(read.config, identity?.handle ?? null)}` : `  ○ none installed — \`${invocationFor(home, env)} listen --run "<command>" --install\``)
+      if (!read.ok) lines.push(`  ○ none installed — \`${invocationFor(home, env)} listen --run "<command>" --install\``)
+      else {
+        // What this release reads listener.json as, against what the running listener does (its status): a listener an
+        // earlier release started reads the file as that release did until it restarts on this one.
+        const running = runningListenerDiffers(home, read.config, identity?.handle ?? null)
+        lines.push(`  ${running === null ? '✓' : '–'} ${describeListenerConfig(read.config, identity?.handle ?? null)}`)
+        if (running !== null) lines.push(`  – ${running}: \`${invocationFor(home, env)} listen --install\` restarts it on this release to switch`)
+        const former = read.config.mode === 'preset' && read.config.profile === undefined ? formerDefaultProfileIn(home) : null
+        if (former !== null && former !== DEFAULT_RUN_PROFILE && read.config.mode === 'preset') {
+          lines.push(`  ${defaultProfileMovedLine(former, `${invocationFor(home, env)} listen --preset ${read.config.preset} --profile ${former} --install`)}`)
+        }
+      }
       if (alwaysOnWanted(home)) {
         lines.push(`  service: ${listenerServiceStatus(home)}`)
         // The switches the service is written with, and where each came from (kept across installs).
