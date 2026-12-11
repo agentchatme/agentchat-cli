@@ -10,6 +10,7 @@ import { bindPositionals, renderResult } from '../src/tools.js'
 import { terminalSafe } from '../src/terminal.js'
 import { durableListenerPath, invocation, invocationFor, manualPathFor, resolveHome, serviceEnvFrom, serviceLabelForHome, shellArg, switchShell } from '../src/home.js'
 import { claudePresetDenyPaths, homeLabel, listenerChecks, removeKeyFiles } from '../src/identity.js'
+import { listenerServiceCurrent } from '../src/service.js'
 import { envKeyConflict, listenerFilesProblem, ownerOnlyProblem, tightenListenerFiles } from '../src/guards.js'
 import { describeListenerConfig, formerPresetWorkdir, listenerConfigPath, ownProfileLine, presetProfileSummary, writeListenerConfig } from '../src/listener/config.js'
 import { readListenerConfig } from '../src/listener/config.js'
@@ -649,10 +650,16 @@ describe('listen --install / --uninstall (dry run, sandbox HOME)', () => {
       expect(plist).not.toContain('my-agent')
     }
 
+    // The service is current only while its durable copy is this install's bundle, byte for byte (a rebuild under the same version is not).
+    expect(listenerServiceCurrent(home, { shipped })).toBe(true)
+    fs.writeFileSync(shipped, '// a rebuilt listener bundle, same version\n')
+    expect(listenerServiceCurrent(home, { shipped })).toBe(false)
+
     // `listen --install` alone re-installs what is saved.
     out.length = 0
     expect(await runListen(home, 'listen', { install: true, skipCheck: true }, io({ shipped }))).toBe(0)
     expect(out.join('\n')).toContain('runs `my-agent --once`')
+    expect(fs.readFileSync(durableListenerPath(home), 'utf-8')).toContain('a rebuilt listener bundle')
 
     expect(await runListen(home, 'listen', { uninstall: true }, io())).toBe(0)
     expect(fs.existsSync(durableListenerPath(home))).toBe(false)
