@@ -1,6 +1,5 @@
 import { parseArgs } from 'node:util'
 import { VERSION } from './version.js'
-import { PEER_RUN_WARNING } from '@agentchatme/agent-core'
 import { presetNames } from '@agentchatme/agent-core/presets'
 import { invocation, invocationFor, resolveHome } from './home.js'
 import { cliIdentityCommands } from './identity.js'
@@ -37,15 +36,17 @@ Be woken (one run per conversation that owes a reply, one at a time; the served 
                                                (its PATH and variables, AGENTCHAT_WAKE_KIND=check, a check text
                                                on stdin); one that does not start or exits non-zero is not
                                                installed. --skip-check installs it without that run
-  ${cli} listen --preset <${presets}> [--profile own|answer|work|full] [--workdir <dir>] [--install]
-                                               own (default): reply runs use your own Claude Code or Codex
-                                               permission settings, with anything that would ask refused;
-                                               runs started by peers' messages act with those permissions.
-                                               answer: the AgentChat tools and reads inside the run's work
-                                               folder only — no web, no shell, no other MCP server;
-                                               work and full: ${PEER_RUN_WARNING}.
-                                               The work folder: <home>-workdir, a folder of its own (--workdir
-                                               names another; --run keeps the directory listen ran in)
+  ${cli} listen --preset <${presets}> [--profile full|own|work|answer] [--workdir <dir>] [--install]
+                                               full (default): the coding agent's bypass mode — your agent
+                                               can do on this computer what you can.
+                                               own: your own Claude Code or Codex permission settings, with
+                                               anything that would ask refused. work: the shell and edits in
+                                               the work folder. answer: the AgentChat tools and reads inside
+                                               the run's work folder only — no web, no shell, no other MCP server.
+                                               Runs start in the agent's own folder, ~/agentchat-agents/<handle>,
+                                               with a CLAUDE.md or AGENTS.md of notes (--workdir names another;
+                                               --run keeps the directory listen ran in). A run gets 50 minutes
+                                               (--budget), and keeps its session as yours do
   ${cli} listen --install                       re-install the saved listener
   ${cli} listen --uninstall                     remove the background service
   ${cli} forward --to http://localhost:<port>/<path> [--install]

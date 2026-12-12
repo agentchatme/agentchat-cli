@@ -1,8 +1,8 @@
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 import { ensureForwardSecret, forwardSecretPath, forwardUrlProblem } from './listener/forward.js'
-import { defaultPresetWorkdir, describeListenerConfig, LISTENER_CONFIG_VERSION, ListenerConfigSchema, listenerConfigPath, readListenerConfig, writeListenerConfig, type ListenerConfig, type ListenerConfigInput } from './listener/config.js'
-import { describeListenerStopped, describeServiceSwitches, FALLBACK_RUN_PROFILE, INTEGRATION_ENV, INTEGRATION_ENV_LEGACY, isRunProfile, keptSetting, PEER_RUN_WARNING, reportListenerStopped, resolveIdentity, resolveRunProfile, RUN_PROFILE_ENV, type RunProfile } from '@agentchatme/agent-core'
+import { describeListenerConfig, formerDefaultProfileIn, formerPresetWorkdir, LISTENER_CONFIG_VERSION, ListenerConfigSchema, listenerConfigPath, listenerWorkdir, readListenerConfig, writeListenerConfig, type ListenerConfig, type ListenerConfigInput } from './listener/config.js'
+import { defaultProfileMovedLine, DEFAULT_RUN_PROFILE, describeListenerStopped, describeServiceSwitches, FALLBACK_RUN_PROFILE, INTEGRATION_ENV, INTEGRATION_ENV_LEGACY, isRunProfile, keptSetting, removeEmptyFolders, reportListenerStopped, resolveIdentity, resolveRunProfile, RUN_PROFILE_ENV, type RunProfile } from '@agentchatme/agent-core'
 import { runIntegration } from '@agentchatme/agent-core/daemon'
 import { presetNamed, presetNames } from '@agentchatme/agent-core/presets'
 import { cliClient, invocationFor, offByLegacySwitch } from './home.js'
@@ -23,21 +23,20 @@ import { checkingLine, checkPassed, describeFailedCheck, describePassedCheck, IN
 //
 // Where a run works. `--run` and `forward`: the directory `listen` ran in
 // (`--workdir` to change it) — the owner's command decides what it reads, and
-// its relative paths mean what they meant in that shell. A preset: a folder of
-// its own beside the home (`defaultPresetWorkdir`), in every profile. A
-// preset's run is started by any peer's message, a stranger's cold DM
-// included: an `own` or `answer` run reads every file in its work folder, and
-// a `work` run edits there without asking, so the default is an empty folder rather
-// than whatever directory the install happened to run in; `--workdir <dir>`
-// is the opt-in to give runs a project. A re-install keeps the folder the
-// installed preset listener already has, and any change to an installed
+// its relative paths mean what they meant in that shell. A preset: the
+// agent's desk, `~/agentchat-agents/<handle>`, in every profile — the same
+// folder the Claude Code and Codex integrations give the agent, made by the
+// preset when its runs start, with the runtime's notes file in it; it is not
+// recorded, so the listener follows the agent the home serves. `--workdir
+// <dir>` names another folder, and is recorded. A re-install keeps the folder
+// the installed preset listener already has, and any change to an installed
 // listener's folder that the flags did not ask for is said in one line.
 //
 // A preset's run profile is kept the same way (the engine's `keptSetting`):
 // `--profile`, else `AGENTCHAT_RUN_PROFILE` set in this shell, else the
-// installed preset listener's, else the default. A re-install from a shell
-// that names none keeps `answer` an earlier install chose; 0.5.2 and before
-// wrote the default (`own`) over it.
+// installed preset listener's chosen one, else none: the default. Only a
+// chosen profile is recorded, so a listener that never chose follows the
+// default of the release that runs it.
 //
 // Before a `--run` listener is installed, its command runs once the way the
 // service will start it (`listener/start-check.ts`): one that does not start
@@ -97,35 +96,38 @@ function budgetMs(raw: string | undefined): number | undefined | Error {
 
 /**
  * A preset's work folder when the flags name none: the installed preset
- * listener's (kept), else a folder of its own beside the home. With the line
- * that says so when that is not the installed listener's folder.
+ * listener's (kept), else none recorded — the agent's desk. With the line that
+ * says so when that is not the installed listener's folder.
  */
-function presetWorkdir(io: FlagsIo): { workdir: string; note?: string } {
+function presetWorkdir(io: FlagsIo): { workdir?: string; note?: string } {
   const saved = io.saved ?? null
-  if (saved !== null && saved.mode === 'preset') return { workdir: saved.workdir, note: `Work folder: ${saved.workdir}, kept from the installed listener (--workdir <dir> changes it).` }
-  const workdir = defaultPresetWorkdir(io.home)
-  if (saved !== null && saved.mode !== 'forward' && path.resolve(saved.workdir) !== workdir) {
-    return { workdir, note: `Work folder: ${workdir}, a folder of its own for the preset's runs; the installed listener used ${saved.workdir} (--workdir ${saved.workdir} keeps that).` }
+  if (saved !== null && saved.mode === 'preset') {
+    return saved.workdir !== undefined ? { workdir: saved.workdir, note: `Work folder: ${saved.workdir}, kept from the installed listener (--workdir <dir> changes it).` } : {}
   }
-  return { workdir }
+  if (saved !== null && saved.mode === 'run') {
+    return { note: `Work folder: this agent's own folder (~/agentchat-agents/<handle>) for the preset's runs; the installed listener used ${saved.workdir} (--workdir ${saved.workdir} keeps that).` }
+  }
+  return {}
 }
 
 /**
- * A preset's run profile: `--profile`, else `AGENTCHAT_RUN_PROFILE` set in
- * this shell (a value that names no profile is `answer`), else the installed
- * preset listener's, kept (the engine's `keptSetting`), else the default.
- * With the line that says it was kept, or what it replaces.
+ * A preset's chosen run profile: `--profile`, else `AGENTCHAT_RUN_PROFILE` set
+ * in this shell (a value that names no profile is `answer`), else the
+ * installed preset listener's chosen one, kept (the engine's `keptSetting`),
+ * else none (the default, not recorded). With the line that says it was kept,
+ * or what it replaces.
  */
-function presetProfile(flags: ListenFlags, io: FlagsIo): { profile: RunProfile; profileNote?: string } {
+function presetProfile(flags: ListenFlags, io: FlagsIo): { profile?: RunProfile; profileNote?: string } {
   if (flags.profile !== undefined && isRunProfile(flags.profile)) return { profile: flags.profile }
   // A listener.json that cannot be read is an invalid saved profile: answer, as an invalid value is, never the default.
   const unreadable = io.savedUnreadable ?? null
   if (unreadable !== null && (io.env[RUN_PROFILE_ENV]?.trim() ?? '') === '') {
     return { profile: FALLBACK_RUN_PROFILE, profileNote: `Profile: ${FALLBACK_RUN_PROFILE}: the installed listener's config could not be read (${unreadable}), so its profile is read as ${FALLBACK_RUN_PROFILE} (--profile <profile> changes it).` }
   }
-  const saved = io.saved !== undefined && io.saved !== null && io.saved.mode === 'preset' ? io.saved.profile : null
+  const saved = io.saved !== undefined && io.saved !== null && io.saved.mode === 'preset' ? (io.saved.profile ?? null) : null
   const kept = keptSetting(io.env[RUN_PROFILE_ENV], saved)
-  const profile = resolveRunProfile(kept.value !== null ? { [RUN_PROFILE_ENV]: kept.value } : {})
+  if (kept.value === null) return {}
+  const profile = resolveRunProfile({ [RUN_PROFILE_ENV]: kept.value })
   if (saved === null) return { profile }
   if (kept.source === 'saved') return { profile, profileNote: `Profile: ${profile}, kept from the installed listener (--profile <profile> changes it).` }
   return profile === saved ? { profile } : { profile, profileNote: `Profile: ${profile}, from ${RUN_PROFILE_ENV} in this shell; the installed listener had ${saved}.` }
@@ -139,8 +141,10 @@ function presetProfile(flags: ListenFlags, io: FlagsIo): { profile: RunProfile; 
 function shellWorkdir(mode: 'listen' | 'forward', io: FlagsIo): { workdir: string; note?: string } {
   const workdir = path.resolve(io.cwd)
   const saved = io.saved ?? null
-  if (mode === 'listen' && saved !== null && saved.mode !== 'forward' && path.resolve(saved.workdir) !== workdir) {
-    return { workdir, note: `Work folder: ${workdir}, the directory listen ran in; the installed listener used ${saved.workdir} (--workdir ${saved.workdir} keeps that).` }
+  if (mode === 'listen' && saved !== null && saved.mode !== 'forward') {
+    // A preset that recorded no folder ran at the agent's desk.
+    if (saved.workdir === undefined) return { workdir, note: `Work folder: ${workdir}, the directory listen ran in; the installed listener's runs started in this agent's own folder (~/agentchat-agents/<handle>).` }
+    if (path.resolve(saved.workdir) !== workdir) return { workdir, note: `Work folder: ${workdir}, the directory listen ran in; the installed listener used ${saved.workdir} (--workdir ${saved.workdir} keeps that).` }
   }
   return { workdir }
 }
@@ -150,10 +154,12 @@ export function configFromFlags(mode: 'listen' | 'forward', flags: ListenFlags, 
   const budget = budgetMs(flags.budget)
   if (budget instanceof Error) return { ok: false, error: budget.message }
   const preset = mode === 'listen' && flags.preset !== undefined && flags.run === undefined
-  const chosen = flags.workdir !== undefined ? { workdir: path.resolve(io.cwd, flags.workdir) } : preset ? presetWorkdir(io) : shellWorkdir(mode, io)
-  const workdir = chosen.workdir
+  const named = flags.workdir !== undefined ? path.resolve(io.cwd, flags.workdir) : null
+  // A preset with no folder named or kept records none: its runs start at the agent's desk.
+  const chosen: { workdir?: string; note?: string } = named !== null ? { workdir: named } : preset ? presetWorkdir(io) : shellWorkdir(mode, io)
   const note = chosen.note !== undefined ? { workdirNote: chosen.note } : {}
-  const common = { version: LISTENER_CONFIG_VERSION, workdir, ...(budget !== undefined ? { budget_ms: budget } : {}), updated_at: new Date().toISOString() }
+  const base = { version: LISTENER_CONFIG_VERSION, ...(budget !== undefined ? { budget_ms: budget } : {}), updated_at: new Date().toISOString() }
+  const common = { ...base, workdir: chosen.workdir ?? path.resolve(io.cwd) }
 
   if (mode === 'forward') {
     if (flags.run !== undefined || flags.preset !== undefined) return { ok: false, error: '`forward` takes --to only; `listen` runs a command' }
@@ -176,11 +182,16 @@ export function configFromFlags(mode: 'listen' | 'forward', flags: ListenFlags, 
     if (flags.profile !== undefined && !isRunProfile(flags.profile)) {
       return {
         ok: false,
-        error: `--profile is own, answer, work or full (own, the default: reply runs use your own Claude Code or Codex permission settings, with anything that would ask refused; answer: the AgentChat tools and reads inside the run's work folder only; work and full: ${PEER_RUN_WARNING})`,
+        error: `--profile is full, own, work or answer (full, the default: the coding agent's bypass mode, your agent can do on this computer what you can; own: your own Claude Code or Codex permission settings, with anything that would ask refused; work: the shell and edits in the work folder; answer: the AgentChat tools and reads inside the run's work folder only)`,
       }
     }
     const { profile, profileNote } = presetProfile(flags, io)
-    return { ok: true, config: { ...common, mode: 'preset', preset: flags.preset, profile }, ...note, ...(profileNote !== undefined ? { profileNote } : {}) }
+    return {
+      ok: true,
+      config: { ...base, ...(chosen.workdir !== undefined ? { workdir: chosen.workdir } : {}), mode: 'preset', preset: flags.preset, ...(profile !== undefined ? { profile } : {}) },
+      ...note,
+      ...(profileNote !== undefined ? { profileNote } : {}),
+    }
   }
   return { ok: false, error: `Missing what to run. Usage: ${invocationFor(io.home, io.env)} listen --run "<command>"  or  ${invocationFor(io.home, io.env)} listen --preset <${presetNames().join('|')}>` }
 }
@@ -251,6 +262,8 @@ export async function runListen(home: string, mode: 'listen' | 'forward', flags:
 
   // `listen --install` with nothing else re-installs what is saved.
   const nothingGiven = flags.run === undefined && flags.preset === undefined && flags.to === undefined
+  // A default an earlier release recorded as if chosen (read today as none), before this install writes over it: said once.
+  const formerDefault = flags.install === true ? formerDefaultProfileIn(home) : null
   let config: ListenerConfig
   let workdirNote: string | null = null
   let profileNote: string | null = null
@@ -299,18 +312,18 @@ export async function runListen(home: string, mode: 'listen' | 'forward', flags:
     return 1
   }
   const identity = resolveIdentity(home, { envKey: false })
+  const handle = identity?.handle ?? null
   const forwardNote = config.mode === 'forward' ? [`Bearer secret: ${forwardSecretPath(home)} — your endpoint checks \`Authorization: Bearer <that file's contents>\`.`] : []
-  // A preset's own folder is created here, owner-only, so it is there (and the
-  // owner's alone) before the first run and for `doctor`. A folder the owner named is theirs.
-  if (config.mode === 'preset' && config.workdir === defaultPresetWorkdir(home)) {
-    try {
-      fs.mkdirSync(config.workdir, { recursive: true, mode: 0o700 })
-    } catch (err) {
-      io.err(`Could not create the work folder ${config.workdir}: ${err instanceof Error ? err.message : String(err)}`)
-      return 1
-    }
-  }
-  const workdirLines = [workdirNote, profileNote].filter((line): line is string => line !== null)
+  // A preset's runs start at the agent's desk, which the preset makes (owner-only) with its notes when they
+  // start. The folder releases before 0.6.0 made for them beside the home goes when it is empty, and that is said.
+  const removedFormer = config.mode === 'preset' ? removeEmptyFolders([formerPresetWorkdir(home)], config.workdir ?? null) : []
+  const formerLine = removedFormer.length > 0 ? `Removed the empty former work folder ${removedFormer.join(', ')}: a preset's runs start at the agent's own folder now.` : null
+  // An install that never chose a profile, recorded by an earlier release as its default: it moves to this release's.
+  const movedLine =
+    config.mode === 'preset' && config.profile === undefined && formerDefault !== null && formerDefault !== DEFAULT_RUN_PROFILE
+      ? defaultProfileMovedLine(formerDefault, `${cli} listen --preset ${config.preset} --profile ${formerDefault} --install`)
+      : null
+  const workdirLines = [workdirNote, profileNote, movedLine, formerLine].filter((line): line is string => line !== null)
 
   if (flags.install === true) {
     // A `--run` command is checked the way the service will start it, before anything is written.
@@ -352,7 +365,7 @@ export async function runListen(home: string, mode: 'listen' | 'forward', flags:
       const kept = describeServiceSwitches(listenerSwitches(home, { env }))
       io.out(
         [
-          `Listener installed (${label}): ${describeListenerConfig(config)}.`,
+          `Listener installed (${label}): ${describeListenerConfig(config, handle)}.`,
           ...checkLines,
           ...workdirLines.map((l) => `  ${l}`),
           `  ${listenerServiceStatus(home)}`,
@@ -379,7 +392,7 @@ export async function runListen(home: string, mode: 'listen' | 'forward', flags:
   if (config.mode === 'forward') ensureForwardSecret(home)
   io.out(
     [
-      `Listening as @${identity.handle ?? '?'} — on each wake: ${describeListenerConfig(config).replace(/^runs/, 'run').replace(/^forwards/, 'forward')}.`,
+      `Listening as @${identity.handle ?? '?'} — on each wake: ${describeListenerConfig(config, handle).replace(/^runs/, 'run').replace(/^forwards/, 'forward')}.`,
       ...workdirLines,
       ...forwardNote,
       config.mode === 'forward'
@@ -389,7 +402,7 @@ export async function runListen(home: string, mode: 'listen' | 'forward', flags:
   )
   const code = await runIntegration({
     home,
-    workdir: config.workdir,
+    workdir: listenerWorkdir(config),
     runner: plan.runner,
     client: plan.client,
     manualPointer: plan.manualPointer,

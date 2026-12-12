@@ -2,7 +2,7 @@ import { AgentChatClient, INBOX_TRAY_MAX_LIMIT, type TextsRuntime } from 'agentc
 import { clientIdentityOf, manualPointer, type IntegrationClient, type ManualPointer, type RunProfile } from '@agentchatme/agent-core'
 import { CommandRunner } from './listener/command-runner.js'
 import { ForwardRunner } from './listener/forward.js'
-import { type ListenerConfig } from './listener/config.js'
+import { presetProfileOf, type ListenerConfig } from './listener/config.js'
 import { type RunIntegrationOpts, type RunnerFactory, type RunnerIdentity } from '@agentchatme/agent-core/daemon'
 import { presetNamed, type Preset } from '@agentchatme/agent-core/presets'
 import { cliClient, manualPathFor } from './home.js'
@@ -70,7 +70,7 @@ export type ListenerRunOptions = Pick<RunIntegrationOpts, 'profile' | 'budgetMs'
  */
 export function listenerRunOptions(config: ListenerConfig): ListenerRunOptions {
   return {
-    ...(config.mode === 'preset' ? { profile: config.profile } : {}),
+    ...(config.mode === 'preset' ? { profile: presetProfileOf(config) } : {}),
     ...(config.budget_ms !== undefined ? { budgetMs: config.budget_ms } : {}),
     credentialsFromHomeOnly: true,
     dismissIgnoredInvites: config.mode !== 'forward',
@@ -108,7 +108,9 @@ export function planListener(home: string, config: ListenerConfig, options: Plan
             preset.runner({
               home: identity.home,
               workdir: identity.workdir,
-              profile: config.profile,
+              // The agent's desk is named by its handle (the runs' folder when the config names none).
+              handle: identity.handle,
+              profile: presetProfileOf(config),
               apiKey: identity.apiKey,
               apiBase: identity.apiBase,
               env,
@@ -121,7 +123,7 @@ export function planListener(home: string, config: ListenerConfig, options: Plan
       return {
         client: cliClient(runtime),
         manualPath,
-        manualPointer: presetPointer(preset, config.profile, manualPath),
+        manualPointer: presetPointer(preset, presetProfileOf(config), manualPath),
         preset,
         runner: factory,
       }

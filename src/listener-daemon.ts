@@ -1,7 +1,7 @@
 import * as path from 'node:path'
 import { parseArgs } from 'node:util'
-import { log } from '@agentchatme/agent-core'
-import { readListenerConfig } from './listener/config.js'
+import { log, removeEmptyFolders } from '@agentchatme/agent-core'
+import { formerPresetWorkdir, listenerWorkdir, readListenerConfig } from './listener/config.js'
 import { runIntegration } from '@agentchatme/agent-core/daemon'
 import { listenerRunOptions, planListener } from './runners.js'
 import { envKeyConflict, listenerFilesProblem } from './guards.js'
@@ -57,9 +57,12 @@ export async function listenerDaemon(argv: string[] = process.argv.slice(2)): Pr
       try {
         const config = read.config
         const plan = planListener(home, config)
+        // The work folder a preset used by default before 0.6.0: gone when empty (its runs start at the agent's desk now).
+        const former = removeEmptyFolders([formerPresetWorkdir(home)], config.workdir ?? null)
+        if (former.length > 0) log.info(`removed the empty former work folder ${former.join(', ')}`)
         return await runIntegration({
           home,
-          workdir: config.workdir,
+          workdir: listenerWorkdir(config),
           runner: plan.runner,
           client: plan.client,
           manualPointer: plan.manualPointer,

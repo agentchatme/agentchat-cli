@@ -1,20 +1,18 @@
 import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
-import { agentLockDir, alwaysOnWanted, checkManual, DEFAULT_API_BASE, createIdentityCommands, describeManualSync, describeServiceSwitches, integrationStatusAge, integrationStatusFresh, probeHostedMcp, readAlwaysOnInstalledVersion, readCredentials, readIntegrationStatus, renderAnchorBlock, resolveIdentity, SWITCH_CHANGE_HINT, syncManual, workdirExposesHome, type DoctorCheck, type DoctorContext, type HostProfile, type IdentityCommands, type RunProfile, type ServedManual, type StatusContext } from '@agentchatme/agent-core'
+import { agentDesk, agentLockDir, alwaysOnWanted, checkManual, DEFAULT_API_BASE, DEFAULT_RUN_PROFILE, defaultProfileMovedLine, createIdentityCommands, describeManualSync, describeServiceSwitches, integrationStatusAge, integrationStatusFresh, probeHostedMcp, readAlwaysOnInstalledVersion, readCredentials, readIntegrationStatus, renderAnchorBlock, resolveIdentity, sameFolder, SWITCH_CHANGE_HINT, syncManual, workdirExposesHome, type AgentDesk, type DoctorCheck, type DoctorContext, type HostProfile, type IdentityCommands, type RunProfile, type ServedManual, type StatusContext } from '@agentchatme/agent-core'
 import { checkDoctorDetail, INSIDE_CHECK_RUN, insideCheckRun, runStartCheck, type CheckEnvironment, type RunListenerConfig } from './listener/start-check.js'
-import { describeListenerConfig, readListenerConfig, type ListenerConfig } from './listener/config.js'
+import { describeListenerConfig, formerDefaultProfileIn, listenerWorkdirFor, presetProfileOf, readListenerConfig, type ListenerConfig } from './listener/config.js'
 import { forwardUrlProblem, readForwardSecret } from './listener/forward.js'
 import {
   CLAUDE_CODE_PRESET,
   CODEX_PRESET,
   ClaudeRunner,
-  claudeAnswerFallbackWorkdir,
   claudeConfigDirFrom,
   claudeHomeFor,
   claudeMcpConfigPath,
   claudeUserStatePathFor,
-  codexAnswerFallbackWorkdir,
   codexHomeFrom,
   deniedAncestorOf,
   inexpressibleDenyPaths,
@@ -109,14 +107,19 @@ function keyStoresInside(preset: Preset, home: string, workdir: string, env: Nod
 }
 
 export async function presetPreflightCheck(home: string, preset: Preset, profile: RunProfile, workdir: string, env: NodeJS.ProcessEnv, apiBase: string): Promise<DoctorCheck> {
-  const key = readCredentials(home)?.api_key ?? null
+  const creds = readCredentials(home)
+  const key = creds?.api_key ?? null
   if (key === null) return check('preset-preflight', 'WARN', `not checked: no identity in ${home} (the listener idles until this home signs in)`)
+  // The agent's desk is named by its handle: the preflight makes it, with its notes, as the listener's does.
+  const handle = creds?.handle
+  const desk = handle !== undefined ? deskOf(handle) : undefined
   let pre
   if (preset.name === CLAUDE_CODE_PRESET) {
     const configDir = claudeConfigDirFrom(env)
     const runner = new ClaudeRunner({
       configDir,
       workdir,
+      ...(desk !== undefined ? { desk } : {}),
       profile,
       denyReadPaths: claudePresetDenyPaths(home, configDir),
       ...(profile === 'answer' ? { answerMcp: { file: claudeMcpConfigPath(home), apiBase, apiKey: () => null } } : {}),
@@ -125,7 +128,7 @@ export async function presetPreflightCheck(home: string, preset: Preset, profile
     })
     pre = await runner.preflight()
   } else if (preset.name === CODEX_PRESET) {
-    pre = await preset.runner({ home, workdir, profile, apiKey: key, apiBase, env, clientVersion: VERSION }).preflight()
+    pre = await preset.runner({ home, workdir, ...(desk !== undefined ? { handle: desk.handle } : {}), profile, apiKey: key, apiBase, env, clientVersion: VERSION }).preflight()
   } else {
     return check('preset-preflight', 'WARN', `not checked: this build cannot check the ${preset.label} preset without starting it`)
   }
@@ -134,11 +137,14 @@ export async function presetPreflightCheck(home: string, preset: Preset, profile
     : check('preset-preflight', 'FAIL', `${preset.label}: no run starts: ${pre.detail ?? "the preset's preflight failed"}`)
 }
 
-/** The folder an own or answer run of `preset` works in when its work folder is the home folder or contains it. */
-function answerFallbackFor(preset: Preset, env: NodeJS.ProcessEnv): string | null {
-  if (preset.name === CLAUDE_CODE_PRESET) return claudeAnswerFallbackWorkdir(claudeConfigDirFrom(env))
-  if (preset.name === CODEX_PRESET) return codexAnswerFallbackWorkdir(codexHomeFrom(env))
-  return null
+/** The agent's desk for `handle`, or none (no handle, or a value that is not one). */
+function deskOf(handle: string | null | undefined): AgentDesk | undefined {
+  if (handle === undefined || handle === null) return undefined
+  try {
+    return agentDesk(handle)
+  } catch {
+    return undefined
+  }
 }
 
 function check(name: string, verdict: DoctorCheck['verdict'], detail: string): DoctorCheck {
@@ -192,9 +198,31 @@ export async function commandStartCheck(home: string, config: RunListenerConfig,
   return check('command-check', result.state === 'timed_out' ? 'WARN' : 'FAIL', detail)
 }
 
+/**
+ * What the running listener does, when that is not what this release reads
+ * `listener.json` as: its profile and work folder, from its own status (fresh
+ * only: a listener running now). Null when they agree, or when no listener
+ * runs.
+ */
+export function runningListenerDiffers(home: string, config: ListenerConfig, handle: string | null): string | null {
+  if (config.mode !== 'preset') return null
+  const status = readIntegrationStatus(home)
+  if (status === null || !integrationStatusFresh(status)) return null
+  const profile = presetProfileOf(config)
+  const workdir = listenerWorkdirFor(config, handle)
+  const otherProfile = status.profile !== profile
+  const otherFolder = status.workdir !== undefined && workdir !== null && !sameFolder(status.workdir, workdir)
+  if (!otherProfile && !otherFolder) return null
+  return `the listener running now runs profile ${status.profile}${status.workdir !== undefined ? ` in ${status.workdir}` : ''} (the release that started it reads listener.json that way); this release runs ${profile}${workdir !== null ? ` in ${workdir}` : ''}`
+}
+
 /** What the configured listener needs to work, as doctor checks. */
 export async function listenerChecks(home: string, config: ListenerConfig, env: NodeJS.ProcessEnv = process.env, apiBase: string = DEFAULT_API_BASE): Promise<DoctorCheck[]> {
-  const checks: DoctorCheck[] = [check('listener', 'PASS', describeListenerConfig(config))]
+  const handle = readCredentials(home)?.handle ?? null
+  const checks: DoctorCheck[] = [check('listener', 'PASS', describeListenerConfig(config, handle))]
+  // Where runs start: the folder the config names, or for a preset that names none, the agent's desk (none while the home has no agent).
+  const workdir = listenerWorkdirFor(config, handle)
+  const desk = deskOf(handle)
   // What the boot service refuses: someone else's (or a shared-writable) home or config.
   const unsafe = listenerFilesProblem(home)
   checks.push(unsafe === null ? check('listener-files', 'PASS', `${home} and listener.json are yours alone`) : check('listener-files', 'FAIL', `${unsafe} — the service refuses to run it; \`${invocationFor(home, env)} listen --install\` tightens files you own`))
@@ -209,37 +237,38 @@ export async function listenerChecks(home: string, config: ListenerConfig, env: 
       const inspected = await preset.inspect(env)
       presetChecks.push(check('preset', inspected.ok ? 'PASS' : 'FAIL', `${preset.label}: ${inspected.detail}`))
       // The hosted-tool configuration a run of this preset will see (no key printed), for its profile.
-      const mcpContext = { home, apiBase, env, profile: config.profile }
+      const profile = presetProfileOf(config)
+      const mcpContext = { home, apiBase, env, profile }
       for (const line of preset.describeMcp(mcpContext)) presetChecks.push(check('preset-mcp', 'PASS', line))
-      // The runner's own gate needs a working, signed-in runtime first; the check above says when it is not.
-      if (inspected.ok) presetChecks.push(await presetPreflightCheck(home, preset, config.profile, config.workdir, env, apiBase))
+      // The runner's own gate needs a working, signed-in runtime first (and a work folder: an agent); the check above says when it is not.
+      if (inspected.ok && workdir !== null) presetChecks.push(await presetPreflightCheck(home, preset, profile, workdir, env, apiBase))
     }
   }
   let workdirOk = true
   try {
-    workdirOk = fs.statSync(config.workdir).isDirectory()
+    workdirOk = workdir !== null && fs.statSync(workdir).isDirectory()
   } catch {
     workdirOk = false
   }
   if (config.mode !== 'forward') {
-    const stores = preset !== null && workdirOk ? keyStoresInside(preset, home, config.workdir, env) : []
-    if (!workdirOk) {
+    const atDesk = workdir !== null && desk !== undefined && sameFolder(workdir, desk.dir)
+    const where = workdir === null ? '' : atDesk ? `${workdir}, this agent's own folder` : workdir
+    const stores = preset !== null && workdirOk && workdir !== null ? keyStoresInside(preset, home, workdir, env) : []
+    if (workdir === null) {
+      checks.push(check('workdir', 'PASS', "this agent's own folder (~/agentchat-agents/<handle>), made when this home signs in"))
+    } else if (!workdirOk) {
       checks.push(
         config.mode === 'preset'
-          ? check('workdir', 'WARN', `${config.workdir} does not exist yet — the listener creates it (owner-only) when it starts`)
-          : check('workdir', 'FAIL', `${config.workdir} does not exist — create it, or re-run \`${invocationFor(home, env)} listen … --install\` with \`--workdir <dir>\``),
+          ? check('workdir', 'WARN', `${where} does not exist yet — the listener creates it (owner-only) when it starts`)
+          : check('workdir', 'FAIL', `${workdir} does not exist — create it, or re-run \`${invocationFor(home, env)} listen … --install\` with \`--workdir <dir>\``),
       )
-    } else if (config.mode === 'preset' && workdirExposesHome(config.workdir)) {
-      // A preset run started by a peer's message would see the whole home there.
-      const fallback = preset !== null ? answerFallbackFor(preset, env) : null
+    } else if (config.mode === 'preset' && workdirExposesHome(workdir)) {
+      // A preset's runs never start in the home folder: they get the agent's desk.
       checks.push(
         check(
           'workdir',
           'WARN',
-          `${config.workdir} is your home folder or contains it — ${
-            // A string compare: the pinned engine names the profiles.
-            (config.profile === 'answer' || (config.profile as string) === 'own') && fallback !== null ? `${config.profile} runs work in ${fallback} instead` : "a run started by a peer's message there can see everything under it"
-          }; re-run \`${invocationFor(home, env)} listen --preset ${config.preset} --install --workdir <a folder of its own>\``,
+          `${workdir} is your home folder or contains it — runs start in ${desk?.dir ?? '~/agentchat-agents/<handle>'}, this agent's own folder, instead; re-run \`${invocationFor(home, env)} listen --preset ${config.preset} --install --workdir <a folder of its own>\``,
         ),
       )
     } else if (config.mode === 'preset' && stores.length > 0) {
@@ -247,11 +276,11 @@ export async function listenerChecks(home: string, config: ListenerConfig, env: 
         check(
           'workdir',
           'WARN',
-          `${config.workdir} contains ${stores.join(' and ')}, where a key is, and a run working there can read it; re-run \`${invocationFor(home, env)} listen --preset ${config.preset} --install --workdir <a folder of its own>\``,
+          `${workdir} contains ${stores.join(' and ')}, where a key is, and a run working there can read it; re-run \`${invocationFor(home, env)} listen --preset ${config.preset} --install --workdir <a folder of its own>\``,
         ),
       )
     } else {
-      checks.push(check('workdir', 'PASS', config.workdir))
+      checks.push(check('workdir', 'PASS', where))
     }
   }
   checks.push(...presetChecks)
@@ -377,7 +406,18 @@ export function cliProfile(home: string, env: NodeJS.ProcessEnv = process.env): 
       const identity = resolveIdentity(home, { envKey: false })
       const read = readListenerConfig(home)
       const lines = ['Listener:']
-      lines.push(read.ok ? `  ✓ ${describeListenerConfig(read.config)}` : `  ○ none installed — \`${invocationFor(home, env)} listen --run "<command>" --install\``)
+      if (!read.ok) lines.push(`  ○ none installed — \`${invocationFor(home, env)} listen --run "<command>" --install\``)
+      else {
+        // What this release reads listener.json as, against what the running listener does (its status): a listener an
+        // earlier release started reads the file as that release did until it restarts on this one.
+        const running = runningListenerDiffers(home, read.config, identity?.handle ?? null)
+        lines.push(`  ${running === null ? '✓' : '–'} ${describeListenerConfig(read.config, identity?.handle ?? null)}`)
+        if (running !== null) lines.push(`  – ${running}: \`${invocationFor(home, env)} listen --install\` restarts it on this release to switch`)
+        const former = read.config.mode === 'preset' && read.config.profile === undefined ? formerDefaultProfileIn(home) : null
+        if (former !== null && former !== DEFAULT_RUN_PROFILE && read.config.mode === 'preset') {
+          lines.push(`  ${defaultProfileMovedLine(former, `${invocationFor(home, env)} listen --preset ${read.config.preset} --profile ${former} --install`)}`)
+        }
+      }
       if (alwaysOnWanted(home)) {
         lines.push(`  service: ${listenerServiceStatus(home)}`)
         // The switches the service is written with, and where each came from (kept across installs).
